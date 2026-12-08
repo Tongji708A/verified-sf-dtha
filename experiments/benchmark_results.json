@@ -1,0 +1,26 @@
+{
+  "machine": "AMD Ryzen Threadripper 7960X (24C/48T, Windows 11 x64)",
+  "cpu": "AMD Ryzen Threadripper 7960X 24C/48T",
+  "compiler": "Clang 22.1.0 -O3 -std=c11 -Wall -Wextra -Werror",
+  "curve": "secp256k1 (256-bit F_p and Z_q)",
+  "trials": 1000,
+  "trajectory_handovers": 10000,
+  "falsification_and_repair": {
+    "atk4_verbatim_honest_ok": {"dtha": 0, "dtha_patched": 1000, "sf_dtha": 1000},
+    "atk1_corrupt_dt_mitm": {"dtha_impersonate_md": 1000, "dtha_dual_mitm": 1000, "sf_impersonate_md": 0, "sf_dual_mitm": 0},
+    "atk2_retroactive_pfs_10k": {"dtha_patched": 10000, "sf_dtha": 0, "sf_eck_esl_broken_1k": 0},
+    "atk3a_cross_gnb_link": {"dtha_patched": 1000, "sf_dtha": 0, "sf_empirical_adv_unlink": 0.022000},
+    "atk3b_batch_splitting_forgery": {"dtha_patched": 1000, "sf_dtha": 0, "dtha_h5_128bit_leak": 1000},
+    "atk5_proverif_reachability": {"termV": 0, "termgNB": 0}
+  },
+  "benchmarks_x86_64": {
+    "dtha_patched_full_handover_ms": 0.9062,
+    "sf_dtha_full_proactive_4dh_handover_ms": 0.8922,
+    "sf_dtha_online_wireless_attach_us": 2.0987,
+    "sf_dtha_batch16_delegation_total_ms": 5.0473,
+    "sf_dtha_batch16_delegation_per_ho_ms": 0.3155,
+    "sf_dtha_batch_verify_per_req_ms": {"n_1": 0.1991, "n_8": 0.1357, "n_16": 0.1342},
+    "online_wireless_uplink_bits": {"dtha": 288, "sf_dtha": 288},
+    "bilinear_pairings_per_delegation": {"dtha": 2, "sf_dtha": 0}
+  }
+}

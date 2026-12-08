@@ -1,0 +1,41 @@
+import VerifiedSFDTHA
+
+/-!
+# Transitive Axiom Audit for `VerifiedSFDTHA` (All 28 Exported Theorems)
+
+Ensures zero `sorryAx`, zero custom `axiom` declarations, and only standard Lean 4
+foundational axioms (`propext`, `Classical.choice`, `Quot.sound`).
+-/
+
+#print axioms VerifiedSFDTHA.dtha_honest_key_agreement
+#print axioms VerifiedSFDTHA.atk1a_rogue_dt_unbound_ai_impersonates_md
+#print axioms VerifiedSFDTHA.atk1b_rogue_dt_dual_mitm_hijacks_md
+#print axioms VerifiedSFDTHA.sf_dtha_4dh_agreement
+#print axioms VerifiedSFDTHA.sf_dtha_schnorr_delegation_completeness_and_extraction
+#print axioms VerifiedSFDTHA.sf_dtha_rogue_dt_cannot_forge_k2_without_eim_or_skg
+
+#print axioms VerifiedSFDTHA.atk2_dtha_static_ai_breaks_all_historical_pfs
+#print axioms VerifiedSFDTHA.sf_puncture_slot_zeroizes_ephemerals
+#print axioms VerifiedSFDTHA.sf_punctured_trajectory_zero_residual_witness
+#print axioms VerifiedSFDTHA.sf_eck_quadrant1_pfs_bijection
+#print axioms VerifiedSFDTHA.sf_eck_quadrant2_esl_bijection
+#print axioms VerifiedSFDTHA.sf_eck_quadrants_3_and_4_cross_bijections
+
+#print axioms VerifiedSFDTHA.atk3a_dtha_static_quadruple_links_all_handovers
+#print axioms VerifiedSFDTHA.atk3b_dtha_unweighted_batch_splitting_forgery
+#print axioms VerifiedSFDTHA.atk3c_dtha_width_mismatched_xor_leaks_lower_128bits
+#print axioms VerifiedSFDTHA.sf_blinded_key_bijection_unlinkability
+#print axioms VerifiedSFDTHA.sf_randomized_batch_detects_splitting_forgery
+
+#print axioms VerifiedSFDTHA.atk4_verbatim_dtha_step5_rejects_when_h4_ne_h2
+#print axioms VerifiedSFDTHA.atk5a_proverif_con1_depth_mismatch_deadlock
+#print axioms VerifiedSFDTHA.atk5b_proverif_checksign1_ignores_public_keys
+#print axioms VerifiedSFDTHA.atk5c_proverif_event_tuple_arity_disjoint
+#print axioms VerifiedSFDTHA.atk5d_proverif_vacuous_implication_on_deadlock
+#print axioms VerifiedSFDTHA.sf_dtha_non_vacuous_reachability_and_correspondence
+
+#print axioms VerifiedSFDTHA.sf_dtha_delegation_and_request_schnorr_completeness
+#print axioms VerifiedSFDTHA.sf_dtha_randomized_batch_completeness
+#print axioms VerifiedSFDTHA.sf_dtha_online_wireless_uplink_288_bits_and_zero_pairings
+#print axioms VerifiedSFDTHA.sf_dtha_game_hop_ror_security_bound
+#print axioms VerifiedSFDTHA.sf_dtha_end_to_end_security_capstone
