@@ -1,14 +1,24 @@
 /*
  * sf_dtha_eval.c
  *
- * Reproducible C11 empirical falsification of DTHA ("DTHA: A Digital Twin-
- * Assisted Handover Authentication Scheme for 5G and Beyond", arXiv:2506.11669v1
- * & official ProVerif model GuanjieLi/DTHA/DTHA.pv) over the exact 256-bit
- * secp256k1 elliptic curve E(F_p): y^2 = x^3 + 7 (mod p) with prime order q,
- * SHA-256, HMAC-SHA256, and HKDF-SHA256, alongside verification and same-machine
- * microbenchmarks of our pairing-free puncturable 4-DH repair SF-DTHA.
+ * Local C11 simulation and microbenchmark suite for DTHA ("DTHA: A Digital
+ * Twin-Assisted Handover Authentication Scheme for 5G and Beyond",
+ * arXiv:2506.11669v1) and our candidate intra-AMF repair SF-DTHA over the
+ * 256-bit secp256k1 elliptic curve E(F_p): y^2 = x^3 + 7 (mod p) with prime
+ * subgroup order q, SHA-256, HMAC-SHA256, and HKDF-style key derivation.
  *
- * Platform: AMD Ryzen TR 7960X (AMD Ryzen TR 7960X, Clang 22 -O3 -std=c11 -Wall -Wextra -Werror)
+ * Scope notes:
+ * 1. The original DTHA paper provides an analytical cost model and a 162-line
+ *    ProVerif script (DTHA.pv), without a reference C/C++ implementation.
+ * 2. Because secp256k1 is a non-pairing curve, this simulation models DTHA's
+ *    pairing-free intra-AMF handover phase (Section IV-C4, all 15 scalar
+ *    multiplications including Step 2f/3b MAC_2) after pre-establishing the
+ *    Equation (1) delegation scalar delta_j, omitting the two bilinear
+ *    pairings used once per domain in DTHA's Access Delegation phase.
+ * 3. Static properties of the paper text and DTHA.pv (such as the 256-bit vs.
+ *    128-bit width mismatch in Step 3c and symbolic deadlocks in DTHA.pv) are
+ *    analyzed directly on the primary sources rather than simulated as
+ *    Monte Carlo trial counters here.
  */
 
 #include <stdint.h>
@@ -126,7 +136,6 @@ static fp_t fp_sub(fp_t a, fp_t b) {
     return fp_add(a, u256_sub_raw(FP_P, b));
 }
 
-
 static fp_t fp_mul(fp_t a, fp_t b) {
     uint64_t t[8] = {0};
     for (int i = 0; i < 4; i++) {
@@ -232,7 +241,6 @@ static fq_t fq_sub(fq_t a, fq_t b) {
     return fq_add(a, u256_sub_raw(FQ_Q, b));
 }
 
-
 static fq_t fq_mul(fq_t a, fq_t b) {
     uint64_t t[8] = {0};
     for (int i = 0; i < 4; i++) {
@@ -301,6 +309,24 @@ static fq_t fq_mul(fq_t a, fq_t b) {
         }
     }
     return fq_cond_sub_q(r);
+}
+
+static fq_t fq_pow(fq_t base, u256_t exp) {
+    fq_t res = u256_from_u64(1);
+    for (int i = 0; i < 4; i++) {
+        uint64_t w = exp.v[i];
+        for (int bit = 0; bit < 64; bit++) {
+            if ((w >> bit) & 1ULL) res = fq_mul(res, base);
+            base = fq_mul(base, base);
+        }
+    }
+    return res;
+}
+
+static fq_t fq_inv(fq_t a) {
+    u256_t qm2 = FQ_Q;
+    qm2.v[0] -= 2;
+    return fq_pow(a, qm2);
 }
 
 /* =========================================================================
@@ -421,7 +447,7 @@ static void ec_encode_compressed(ec_aff_t P, uint8_t out[33]) {
 }
 
 /* =========================================================================
- * 3. SHA-256, HMAC-SHA256, HKDF-SHA256 & CSPRNG
+ * 3. SHA-256, HMAC-SHA256 & Deterministic CSPRNG
  * ========================================================================= */
 
 typedef struct {
@@ -577,7 +603,7 @@ static fq_t csprng_fq_128bit(csprng_t *rng) {
 }
 
 /* =========================================================================
- * 4. Original DTHA (Verbatim & Patched DTHA*) Protocol Primitives
+ * 4. Original DTHA (Verbatim & Typo-Repaired DTHA*) Intra-AMF Simulation
  * ========================================================================= */
 
 static fq_t dtha_H0_pt_bytes(ec_aff_t P, const uint8_t *data, size_t len) {
@@ -639,13 +665,15 @@ typedef struct {
     ec_aff_t pk_a1, Y_a1, bpk_a1;
     /* MD_i */
     uint8_t supi[16], guti[16], k_seaf[32], k_ij[32];
+    uint32_t nonce_i;
     fq_t sk_i, a_i;
     ec_aff_t pk_i, A_i;
-    /* DT_j */
+    /* DT_j & Access Delegation transcript */
     uint8_t id_j[16];
     fq_t sk_j, delta_j;
     ec_aff_t pk_j, R_j;
-    /* 10 gNBs along trajectory */
+    uint8_t w2_del[32];
+    /* 10 gNBs along intra-AMF trajectory */
     uint8_t id_g[10][16];
     fq_t sk_g[10];
     ec_aff_t pk_g[10];
@@ -668,9 +696,10 @@ static void dtha_setup_and_delegate(dtha_ctx_t *ctx, csprng_t *rng) {
     csprng_bytes(rng, ctx->guti, 16);
     csprng_bytes(rng, ctx->k_seaf, 32);
     csprng_bytes(rng, ctx->k_ij, 32);
+    ctx->nonce_i = 0x5A170001U;
     ctx->sk_i = csprng_fq_nonzero(rng);
     ctx->pk_i = ec_mul(ctx->sk_i, SECP256K1_G);
-    /* Access Delegation Step 1a (line 384): static domain-wide a_i and A_i = a_i * pk_i */
+    /* Section IV-C3 Step 1a: domain-wide a_i and A_i = a_i * pk_i */
     ctx->a_i = csprng_fq_nonzero(rng);
     ctx->A_i = ec_mul(ctx->a_i, ctx->pk_i);
 
@@ -678,12 +707,22 @@ static void dtha_setup_and_delegate(dtha_ctx_t *ctx, csprng_t *rng) {
     ctx->sk_j = csprng_fq_nonzero(rng);
     ctx->pk_j = ec_mul(ctx->sk_j, SECP256K1_G);
 
-    /* Access Delegation Eq. (1) (lines 400-405): delta_j = sk_a1 + x_a1*h1 + r_j*h2 (A_i omitted!) */
+    /* Access Delegation Eq. (1): delta_j = sk_a1 + x_a1*h1 + r_j*h2 mod q */
     fq_t r_j = csprng_fq_nonzero(rng);
     ctx->R_j = ec_mul(r_j, SECP256K1_G);
     fq_t h1 = dtha_H0_pt_bytes(ctx->R_j, ctx->guti, 16);
     fq_t h2 = dtha_H0_pt_bytes(ctx->pk_j, ctx->id_j, 16);
     ctx->delta_j = fq_add(ctx->sk_a1, fq_add(fq_mul(ctx->x_a1, h1), fq_mul(r_j, h2)));
+
+    /* Access Delegation Step 3c: w_2 = delta_j XOR H_2(r_j * pk_j, N_i + 2) */
+    uint8_t w2_in[33 + 4], mask[32], del_be[32];
+    ec_encode_compressed(ec_mul(r_j, ctx->pk_j), w2_in);
+    uint32_t n2 = ctx->nonce_i + 2U;
+    w2_in[33] = (uint8_t)(n2 >> 24); w2_in[34] = (uint8_t)(n2 >> 16);
+    w2_in[35] = (uint8_t)(n2 >> 8);  w2_in[36] = (uint8_t)n2;
+    dtha_H2_256(w2_in, 37, mask);
+    u256_to_be_bytes(ctx->delta_j, del_be);
+    for (int b = 0; b < 32; b++) ctx->w2_del[b] = del_be[b] ^ mask[b];
 
     for (int m = 0; m < 10; m++) {
         csprng_bytes(rng, ctx->id_g[m], 16);
@@ -705,14 +744,71 @@ typedef struct {
 typedef struct {
     ec_aff_t C_g;
     uint8_t id_g[16];
+    uint8_t h6[32];
+    uint8_t tid[16];
+    uint8_t mac4[16];
     uint8_t k_gnb[16];
 } dtha_air_capture_t;
 
-/* Execute DTHA handover (patched_mode=false runs verbatim Step 4e H_4 vs Step 5a H_2;
- * patched_mode=true fixes H_4->H_2 and 256-bit MAC_3 to test structural security of DTHA*). */
+/* DTHA Step 2c single-request verification at gNB */
+static bool dtha_verify_single_req(const dtha_ctx_t *ctx, int g_idx,
+                                   ec_aff_t pk_j_reg, const dtha_req_t *req) {
+    uint8_t ts1_b[4] = {
+        (uint8_t)(req->ts1 >> 24), (uint8_t)(req->ts1 >> 16),
+        (uint8_t)(req->ts1 >> 8),  (uint8_t)req->ts1
+    };
+    fq_t h1_p = dtha_H0_pt_bytes(req->R_j, req->guti, 16);
+    fq_t h2_p = dtha_H0_pt_bytes(pk_j_reg, req->id_j, 16);
+    fq_t h3_p = dtha_H0_pt_bytes(req->A_i, ts1_b, 4);
+    ec_aff_t Z_p = ec_mul(ctx->sk_g[g_idx], ec_add_aff(pk_j_reg, req->B_j));
+    fq_t h4_p = dtha_H0_pt_bytes(Z_p, req->id_j, 16);
+
+    ec_aff_t lhs = ec_mul(req->lambda_j, SECP256K1_G);
+    ec_aff_t inner = ec_add_aff(ctx->pk_a1,
+                     ec_add_aff(ec_mul(h1_p, ctx->bpk_a1), ec_mul(h2_p, req->R_j)));
+    ec_aff_t rhs = ec_add_aff(ec_mul(h3_p, inner), ec_mul(h4_p, req->B_j));
+    return ec_aff_eq(lhs, rhs);
+}
+
+/* DTHA Step 2c unweighted batch verification across n_batch requests */
+static bool dtha_verify_batch_reqs(const dtha_ctx_t *ctx, int g_idx,
+                                   const ec_aff_t *pk_j_list,
+                                   const dtha_req_t *reqs, int n_batch) {
+    fq_t sum_lam = u256_zero();
+    fq_t sum_h3 = u256_zero();
+    fq_t sum_h1h3 = u256_zero();
+    ec_jac_t rhs_acc = ec_jac_inf();
+
+    for (int i = 0; i < n_batch; i++) {
+        uint8_t ts1_b[4] = {
+            (uint8_t)(reqs[i].ts1 >> 24), (uint8_t)(reqs[i].ts1 >> 16),
+            (uint8_t)(reqs[i].ts1 >> 8),  (uint8_t)reqs[i].ts1
+        };
+        fq_t h1 = dtha_H0_pt_bytes(reqs[i].R_j, reqs[i].guti, 16);
+        fq_t h2 = dtha_H0_pt_bytes(pk_j_list[i], reqs[i].id_j, 16);
+        fq_t h3 = dtha_H0_pt_bytes(reqs[i].A_i, ts1_b, 4);
+        ec_aff_t Z_p = ec_mul(ctx->sk_g[g_idx], ec_add_aff(pk_j_list[i], reqs[i].B_j));
+        fq_t h4 = dtha_H0_pt_bytes(Z_p, reqs[i].id_j, 16);
+
+        sum_lam = fq_add(sum_lam, reqs[i].lambda_j);
+        sum_h3 = fq_add(sum_h3, h3);
+        sum_h1h3 = fq_add(sum_h1h3, fq_mul(h1, h3));
+        rhs_acc = ec_jac_add(rhs_acc, ec_mul_jac(fq_mul(h3, h2), reqs[i].R_j));
+        rhs_acc = ec_jac_add(rhs_acc, ec_mul_jac(h4, reqs[i].B_j));
+    }
+    rhs_acc = ec_jac_add(rhs_acc, ec_mul_jac(sum_h3, ctx->pk_a1));
+    rhs_acc = ec_jac_add(rhs_acc, ec_mul_jac(sum_h1h3, ctx->bpk_a1));
+    return ec_aff_eq(ec_mul(sum_lam, SECP256K1_G), ec_jac_to_aff(rhs_acc));
+}
+
+/*
+ * Execute full DTHA Section IV-C4 Intra-AMF Handover (all 15 scalar multiplications):
+ * - patched_mode=false runs verbatim Step 4e H_4 vs Step 5a H_2;
+ * - patched_mode=true aligns Step 4e/5a to H_2 and uses 256-bit MAC_3 for Step 3c/4d.
+ */
 static bool dtha_run_handover(const dtha_ctx_t *ctx, int g_idx, bool patched_mode,
                               csprng_t *rng, dtha_req_t *req_out,
-                              dtha_air_capture_t *cap_out, int *unmasked_h5_bits) {
+                              dtha_air_capture_t *cap_out) {
     uint32_t ts1 = 1700000100U + (uint32_t)g_idx;
     fq_t b_j = csprng_fq_nonzero(rng);
     ec_aff_t B_j = ec_mul(b_j, SECP256K1_G);
@@ -731,20 +827,10 @@ static bool dtha_run_handover(const dtha_ctx_t *ctx, int g_idx, bool patched_mod
     req_out->R_j = ctx->R_j;
     req_out->ts1 = ts1;
 
-    /* Step 2: gNB verifies lambda_j*P == h3*(pk_a1 + h1*bpk_a1 + h2*R_j) + h4*B_j */
-    fq_t h1_p = dtha_H0_pt_bytes(req_out->R_j, req_out->guti, 16);
-    fq_t h2_p = dtha_H0_pt_bytes(ctx->pk_j, req_out->id_j, 16);
-    fq_t h3_p = dtha_H0_pt_bytes(req_out->A_i, ts1_b, 4);
-    ec_aff_t Z_p = ec_mul(ctx->sk_g[g_idx], ec_add_aff(ctx->pk_j, req_out->B_j));
-    fq_t h4_p = dtha_H0_pt_bytes(Z_p, req_out->id_j, 16);
+    /* Step 2a-2c: gNB verifies DT_j request */
+    if (!dtha_verify_single_req(ctx, g_idx, ctx->pk_j, req_out)) return false;
 
-    ec_aff_t lhs = ec_mul(req_out->lambda_j, SECP256K1_G);
-    ec_aff_t inner = ec_add_aff(ctx->pk_a1,
-                     ec_add_aff(ec_mul(h1_p, ctx->bpk_a1), ec_mul(h2_p, req_out->R_j)));
-    ec_aff_t rhs = ec_add_aff(ec_mul(h3_p, inner), ec_mul(h4_p, req_out->B_j));
-    if (!ec_aff_eq(lhs, rhs)) return false;
-
-    /* Step 2d-2f: gNB computes C_g2 = c_g2 * sk_g2 * P and K_i = sk_g2 * c_g2 * A_i */
+    /* Step 2d-2f: gNB computes C_g2, K_i, k_gNB*, TIK_i*, TID_i, h_5, and MAC_2 */
     fq_t c_g = csprng_fq_nonzero(rng);
     fq_t csk = fq_mul(c_g, ctx->sk_g[g_idx]);
     ec_aff_t C_g = ec_mul(csk, SECP256K1_G);
@@ -770,41 +856,46 @@ static bool dtha_run_handover(const dtha_ctx_t *ctx, int g_idx, bool patched_mod
     memcpy(h5_in + 32, req_out->id_j, 16);
     fq_t h5 = dtha_H5_scalar(h5_in, 48);
 
-    /* Step 3c: Verbatim DTHA XORs 256-bit h5 with 128-bit MAC_3 (128 bits unmasked!) */
+    /* Step 2f: MAC_2 = H_2(sk_{g2} * h_5 * B_j, C_{g2}, TS_2) */
+    uint32_t ts2 = ts1 + 1U;
+    ec_aff_t M2_gnb_pt = ec_mul(fq_mul(ctx->sk_g[g_idx], h5), req_out->B_j);
+    uint8_t mac2_in[33 + 33 + 4], mac2_gnb[16], mac2_dt_chk[16];
+    ec_encode_compressed(M2_gnb_pt, mac2_in);
+    ec_encode_compressed(C_g, mac2_in + 33);
+    mac2_in[66] = (uint8_t)(ts2 >> 24); mac2_in[67] = (uint8_t)(ts2 >> 16);
+    mac2_in[68] = (uint8_t)(ts2 >> 8);  mac2_in[69] = (uint8_t)ts2;
+    dtha_H2_128(mac2_in, 70, mac2_gnb);
+
+    /* Step 3b: DT_j verifies MAC_2 using b_j * h_5 * pk_{g2} */
+    ec_aff_t M2_dt_pt = ec_mul(fq_mul(b_j, h5), ctx->pk_g[g_idx]);
+    ec_encode_compressed(M2_dt_pt, mac2_in);
+    dtha_H2_128(mac2_in, 70, mac2_dt_chk);
+    if (memcmp(mac2_gnb, mac2_dt_chk, 16) != 0) return false;
+
+    /* Step 3c: DT_j computes MAC_3 and h_6 = h_5 XOR MAC_3 */
     uint8_t h5_be[32];
     u256_to_be_bytes(h5, h5_be);
-    if (!patched_mode) {
-        *unmasked_h5_bits = 128;
-    } else {
-        *unmasked_h5_bits = 0;
-    }
-
     uint8_t mac3_in[32 + 33 + 16 + 4];
     memcpy(mac3_in, ctx->k_ij, 32);
     ec_encode_compressed(ec_mul(h5, C_g), mac3_in + 32);
     memcpy(mac3_in + 65, ctx->id_g[g_idx], 16);
-    uint32_t ts3 = ts1 + 2;
-    mac3_in[81] = (uint8_t)(ts3>>24); mac3_in[82] = (uint8_t)(ts3>>16);
-    mac3_in[83] = (uint8_t)(ts3>>8);  mac3_in[84] = (uint8_t)ts3;
+    uint32_t ts3 = ts1 + 2U;
+    mac3_in[81] = (uint8_t)(ts3 >> 24); mac3_in[82] = (uint8_t)(ts3 >> 16);
+    mac3_in[83] = (uint8_t)(ts3 >> 8);  mac3_in[84] = (uint8_t)ts3;
 
     uint8_t h6[32];
     if (!patched_mode) {
         uint8_t mac3_16[16];
         dtha_H2_128(mac3_in, 85, mac3_16);
         memcpy(h6, h5_be, 32);
-        for (int b = 0; b < 16; b++) h6[b] ^= mac3_16[b]; /* lower 16 bytes remain unmasked! */
+        for (int b = 0; b < 16; b++) h6[b] ^= mac3_16[b];
     } else {
         uint8_t mac3_32[32];
         dtha_H2_256(mac3_in, 85, mac3_32);
         for (int b = 0; b < 32; b++) h6[b] = h5_be[b] ^ mac3_32[b];
     }
 
-    /* Record wireless capture (Step 3d open wireless channel) */
-    cap_out->C_g = C_g;
-    memcpy(cap_out->id_g, ctx->id_g[g_idx], 16);
-    memcpy(cap_out->k_gnb, k_gnb, 16);
-
-    /* Step 4: MD_i computes K_i = a_i * sk_i * C_g2 */
+    /* Step 4a-4d: MD_i derives K_i = a_i * sk_i * C_{g2} and verifies MAC_3' */
     ec_aff_t K_md = ec_mul(fq_mul(ctx->a_i, ctx->sk_i), C_g);
     uint8_t kmd_buf[65];
     ec_encode_compressed(K_md, kmd_buf);
@@ -825,40 +916,89 @@ static bool dtha_run_handover(const dtha_ctx_t *ctx, int g_idx, bool patched_mod
     uint8_t h5_md_be[32];
     u256_to_be_bytes(h5_md, h5_md_be);
 
-    if (patched_mode) {
+    ec_encode_compressed(ec_mul(h5_md, C_g), mac3_in + 32);
+    if (!patched_mode) {
+        uint8_t mac3_rec16[16], mac3_chk16[16];
+        for (int b = 0; b < 16; b++) mac3_rec16[b] = h6[b] ^ h5_md_be[b];
+        dtha_H2_128(mac3_in, 85, mac3_chk16);
+        if (memcmp(mac3_rec16, mac3_chk16, 16) != 0) return false;
+    } else {
         uint8_t mac3_rec[32], mac3_chk[32];
         for (int b = 0; b < 32; b++) mac3_rec[b] = h6[b] ^ h5_md_be[b];
-        ec_encode_compressed(ec_mul(h5_md, C_g), mac3_in + 32);
         dtha_H2_256(mac3_in, 85, mac3_chk);
         if (memcmp(mac3_rec, mac3_chk, 32) != 0) return false;
     }
 
-    /* Step 4e vs Step 5a: Verbatim paper.tex line 470 uses H_4 while line 474 checks H_2! */
+    /* Step 4e vs Step 5a: verbatim text uses H_4 in Step 4e and H_2 in Step 5a */
     uint8_t mac4_in[36], mac4_md[16], mac4_gnb_chk[16];
-    uint32_t ts4 = ts3 + 1;
+    uint32_t ts4 = ts3 + 1U;
     memcpy(mac4_in, tik_md, 16);
     memcpy(mac4_in + 16, tid_md, 16);
-    mac4_in[32] = (uint8_t)(ts4>>24); mac4_in[33] = (uint8_t)(ts4>>16);
-    mac4_in[34] = (uint8_t)(ts4>>8);  mac4_in[35] = (uint8_t)ts4;
+    mac4_in[32] = (uint8_t)(ts4 >> 24); mac4_in[33] = (uint8_t)(ts4 >> 16);
+    mac4_in[34] = (uint8_t)(ts4 >> 8);  mac4_in[35] = (uint8_t)ts4;
 
     if (!patched_mode) {
-        dtha_H4_128(mac4_in, 36, mac4_md);      /* Line 470: MAC_4 = H_4(TIK_i*, TID_i, TS_4) */
-        dtha_H2_128(mac4_in, 36, mac4_gnb_chk); /* Line 474: MAC_4 == H_2(TIK_i*, TID_i, TS_4) */
+        dtha_H4_128(mac4_in, 36, mac4_md);
+        dtha_H2_128(mac4_in, 36, mac4_gnb_chk);
     } else {
         dtha_H2_128(mac4_in, 36, mac4_md);
         dtha_H2_128(mac4_in, 36, mac4_gnb_chk);
     }
+
+    /* Record wireless channel values (Step 3d & Step 4e) */
+    cap_out->C_g = C_g;
+    memcpy(cap_out->id_g, ctx->id_g[g_idx], 16);
+    memcpy(cap_out->h6, h6, 32);
+    memcpy(cap_out->tid, tid_md, 16);
+    memcpy(cap_out->mac4, mac4_md, 16);
+    memcpy(cap_out->k_gnb, k_gnb, 16);
+
     return memcmp(mac4_md, mac4_gnb_chk, 16) == 0;
 }
 
+/* Helper: MD_i Step 4b-4d verification on DTHA* when receiving (C_in, id_g, h6_in, ts3) */
+static bool dtha_patched_md_accepts_step3(const dtha_ctx_t *ctx, ec_aff_t C_in,
+                                          const uint8_t id_g[16], const uint8_t h6_in[32],
+                                          uint32_t ts3, uint8_t k_md_out[16]) {
+    ec_aff_t K_md = ec_mul(fq_mul(ctx->a_i, ctx->sk_i), C_in);
+    uint8_t kmd_buf[65], tik_md[16], tid_md[16], tid_in[48], h5_in[48];
+    ec_encode_compressed(K_md, kmd_buf);
+    memcpy(kmd_buf + 33, ctx->guti, 16);
+    memcpy(kmd_buf + 49, id_g, 16);
+    dtha_H2_128(kmd_buf, 65, k_md_out);
+    dtha_KDF_128(k_md_out, "Int", tik_md);
+
+    memcpy(tid_in, k_md_out, 16);
+    memcpy(tid_in + 16, ctx->guti, 16);
+    memcpy(tid_in + 32, id_g, 16);
+    dtha_H4_128(tid_in, 48, tid_md);
+
+    memcpy(h5_in, tik_md, 16);
+    memcpy(h5_in + 16, tid_md, 16);
+    memcpy(h5_in + 32, ctx->id_j, 16);
+    fq_t h5_md = dtha_H5_scalar(h5_in, 48);
+    uint8_t h5_md_be[32];
+    u256_to_be_bytes(h5_md, h5_md_be);
+
+    uint8_t mac3_in[32 + 33 + 16 + 4], mac3_rec[32], mac3_chk[32];
+    memcpy(mac3_in, ctx->k_ij, 32);
+    ec_encode_compressed(ec_mul(h5_md, C_in), mac3_in + 32);
+    memcpy(mac3_in + 65, id_g, 16);
+    mac3_in[81] = (uint8_t)(ts3 >> 24); mac3_in[82] = (uint8_t)(ts3 >> 16);
+    mac3_in[83] = (uint8_t)(ts3 >> 8);  mac3_in[84] = (uint8_t)ts3;
+    dtha_H2_256(mac3_in, 85, mac3_chk);
+    for (int b = 0; b < 32; b++) mac3_rec[b] = h6_in[b] ^ h5_md_be[b];
+    return memcmp(mac3_rec, mac3_chk, 32) == 0;
+}
+
 /* =========================================================================
- * 5. Repaired SF-DTHA: Pairing-Free Puncturable Blinded 4-DH Handover
+ * 5. Candidate Intra-AMF Repair SF-DTHA: Pairing-Free Puncturable Blinded 4-DH
  * ========================================================================= */
 
 #define SF_BATCH_B 16
 
 typedef struct {
-    uint8_t pid[16];     /* One-time unlinkable 128-bit pseudonym PID_m */
+    uint8_t pid[16];     /* One-time 128-bit pseudonym PID_m */
     ec_aff_t A_im;       /* Blinded MD public key a_{i,m} * pk_i */
     ec_aff_t E_im;       /* One-time MD ephemeral key e_{i,m} * P */
     ec_aff_t D_jm;       /* One-time DT ephemeral key d_{j,m} * P */
@@ -943,7 +1083,7 @@ static void sf_derive_4dh_keys(ec_aff_t K1, ec_aff_t K2, ec_aff_t K3, ec_aff_t K
     memcpy(tid_out, tid_full, 16);
 }
 
-static void sf_dtha_setup_and_batch_delegate(sf_dtha_ctx_t *ctx, csprng_t *rng) {
+static void sf_dtha_system_keygen(sf_dtha_ctx_t *ctx, csprng_t *rng) {
     csprng_bytes(rng, ctx->id_a1, 16);
     ctx->sk_a1 = csprng_fq_nonzero(rng);
     ctx->pk_a1 = ec_mul(ctx->sk_a1, SECP256K1_G);
@@ -960,19 +1100,52 @@ static void sf_dtha_setup_and_batch_delegate(sf_dtha_ctx_t *ctx, csprng_t *rng) 
         ctx->sk_g[m] = csprng_fq_nonzero(rng);
         ctx->pk_g[m] = ec_mul(ctx->sk_g[m], SECP256K1_G);
     }
+}
 
-    /* Pairing-free batch delegation of B = 16 one-time puncturable tickets */
+/*
+ * Pairing-free batch delegation of B = 16 one-time puncturable tickets,
+ * including MD_i's Schnorr signature under sk_i + HMAC_{k_SEAF} and AMF_1's
+ * verification before issuing the B Schnorr-locked tickets.
+ */
+static bool sf_dtha_batch_delegate(sf_dtha_ctx_t *ctx, csprng_t *rng) {
+    uint8_t batch_transcript[SF_BATCH_B * 66];
     for (int m = 0; m < SF_BATCH_B; m++) {
         ctx->md_pool.a_im[m] = csprng_fq_nonzero(rng);
         ctx->md_pool.e_im[m] = csprng_fq_nonzero(rng);
         ctx->md_pool.punctured[m] = false;
 
-        ctx->d_jm[m] = csprng_fq_nonzero(rng);
-        csprng_bytes(rng, ctx->tickets[m].pid, 16);
         ctx->tickets[m].A_im = ec_mul(ctx->md_pool.a_im[m], ctx->pk_i);
         ctx->tickets[m].E_im = ec_mul(ctx->md_pool.e_im[m], SECP256K1_G);
-        ctx->tickets[m].D_jm = ec_mul(ctx->d_jm[m], SECP256K1_G);
+        ec_encode_compressed(ctx->tickets[m].A_im, batch_transcript + 66 * m);
+        ec_encode_compressed(ctx->tickets[m].E_im, batch_transcript + 66 * m + 33);
 
+        ctx->d_jm[m] = csprng_fq_nonzero(rng);
+        ctx->tickets[m].D_jm = ec_mul(ctx->d_jm[m], SECP256K1_G);
+    }
+
+    /* MD_i authenticates {(A_{i,m}, E_{i,m})}_{m=1}^B to AMF_1 via Schnorr + HMAC_{k_SEAF} */
+    fq_t u_md = csprng_fq_nonzero(rng);
+    ec_aff_t U_md = ec_mul(u_md, SECP256K1_G);
+    sha256_ctx_t sc; sha256_init(&sc);
+    sha256_update(&sc, (const uint8_t *)"SF-DTHA-MD-BATCH", 16);
+    sha256_update_pt(&sc, U_md);
+    sha256_update(&sc, batch_transcript, sizeof(batch_transcript));
+    uint8_t sdig[32], mac_md[32], mac_amf[32];
+    sha256_final(&sc, sdig);
+    fq_t e_md = fq_cond_sub_q(u256_from_be_bytes(sdig));
+    fq_t s_md = fq_add(u_md, fq_mul(ctx->sk_i, e_md));
+    hmac_sha256(ctx->k_seaf, 32, batch_transcript, sizeof(batch_transcript), mac_md);
+
+    /* AMF_1 verifies HMAC_{k_SEAF} and MD_i Schnorr signature */
+    hmac_sha256(ctx->k_seaf, 32, batch_transcript, sizeof(batch_transcript), mac_amf);
+    if (memcmp(mac_md, mac_amf, 32) != 0) return false;
+    ec_aff_t lhs_md = ec_mul(s_md, SECP256K1_G);
+    ec_aff_t rhs_md = ec_add_aff(U_md, ec_mul(e_md, ctx->pk_i));
+    if (!ec_aff_eq(lhs_md, rhs_md)) return false;
+
+    /* AMF_1 issues B = 16 unlinkable Schnorr-locked tickets */
+    for (int m = 0; m < SF_BATCH_B; m++) {
+        csprng_bytes(rng, ctx->tickets[m].pid, 16);
         fq_t r_m = csprng_fq_nonzero(rng);
         ctx->tickets[m].R_m = ec_mul(r_m, SECP256K1_G);
         fq_t h1m = sf_hash_del(ctx->id_a1, ctx->tickets[m].pid,
@@ -980,6 +1153,7 @@ static void sf_dtha_setup_and_batch_delegate(sf_dtha_ctx_t *ctx, csprng_t *rng) 
                                ctx->tickets[m].D_jm, ctx->tickets[m].R_m);
         ctx->tickets[m].delta_m = fq_add(ctx->sk_a1, fq_mul(r_m, h1m));
     }
+    return true;
 }
 
 typedef struct {
@@ -1030,9 +1204,37 @@ static bool sf_verify_batch_reqs(const sf_dtha_ctx_t *ctx, int g_idx,
     return ec_aff_eq(ec_mul(sum_lam, SECP256K1_G), ec_jac_to_aff(rhs_acc));
 }
 
+/* MD_i Step 4 verification of Step 3 notification (ID_{gm}, C_{gm}, TAG_{g,m}, TS_2) */
+static bool sf_md_verify_step3(const sf_dtha_ctx_t *ctx, int slot_m, int g_idx,
+                               ec_aff_t C_gm, const uint8_t tag_g[32], uint32_t ts2,
+                               uint8_t k_md_out[32], uint8_t tik_md_out[32], uint8_t tid_md_out[16]) {
+    if (ctx->md_pool.punctured[slot_m] || C_gm.inf) return false;
+    const sf_ticket_t *tkt = &ctx->tickets[slot_m];
+    fq_t a_m = ctx->md_pool.a_im[slot_m];
+    fq_t e_m = ctx->md_pool.e_im[slot_m];
+    fq_t ask_m = fq_mul(a_m, ctx->sk_i);
+
+    ec_aff_t mK1 = ec_mul(e_m, C_gm);
+    ec_aff_t mK2 = ec_mul(e_m, ctx->pk_g[g_idx]);
+    ec_aff_t mK3 = ec_mul(ask_m, C_gm);
+    ec_aff_t mK4 = ec_mul(ask_m, ctx->pk_g[g_idx]);
+
+    sf_derive_4dh_keys(mK1, mK2, mK3, mK4, tkt->pid, ctx->id_g[g_idx],
+                       tkt->A_im, tkt->E_im, C_gm, k_md_out, tik_md_out, tid_md_out);
+
+    uint8_t tag_in[4 + 16 + 33 + 4], tag_md_chk[32];
+    tag_in[0] = (uint8_t)slot_m; tag_in[1] = 0; tag_in[2] = 0; tag_in[3] = 0;
+    memcpy(tag_in + 4, ctx->id_g[g_idx], 16);
+    ec_encode_compressed(C_gm, tag_in + 20);
+    tag_in[53] = (uint8_t)(ts2 >> 24); tag_in[54] = (uint8_t)(ts2 >> 16);
+    tag_in[55] = (uint8_t)(ts2 >> 8);  tag_in[56] = (uint8_t)ts2;
+    hmac_sha256(tik_md_out, 32, tag_in, 57, tag_md_chk);
+    return memcmp(tag_g, tag_md_chk, 32) == 0;
+}
+
 static bool sf_run_handover(sf_dtha_ctx_t *ctx, int slot_m, int g_idx,
                             csprng_t *rng, sf_req_t *req_out,
-                            ec_aff_t *C_gm_out, uint8_t k_gnb_out[32]) {
+                            ec_aff_t *C_gm_out, uint8_t tid_out[16], uint8_t k_gnb_out[32]) {
     if (ctx->md_pool.punctured[slot_m]) return false;
     const sf_ticket_t *tkt = &ctx->tickets[slot_m];
     uint32_t ts1 = 1700000500U + (uint32_t)slot_m;
@@ -1066,53 +1268,40 @@ static bool sf_run_handover(sf_dtha_ctx_t *ctx, int slot_m, int g_idx,
     uint8_t k_gnb[32], tik_gnb[32], tid_gnb[16];
     sf_derive_4dh_keys(gK1, gK2, gK3, gK4, req_out->pid, ctx->id_g[g_idx],
                        req_out->A_im, req_out->E_im, C_gm, k_gnb, tik_gnb, tid_gnb);
-    /* Zeroize c_gm immediately on gNB side */
     c_gm = u256_zero();
 
     uint8_t tag_in[4 + 16 + 33 + 4];
-    uint32_t ts2 = ts1 + 1;
+    uint32_t ts2 = ts1 + 1U;
     tag_in[0] = (uint8_t)slot_m; tag_in[1] = 0; tag_in[2] = 0; tag_in[3] = 0;
     memcpy(tag_in + 4, ctx->id_g[g_idx], 16);
     ec_encode_compressed(C_gm, tag_in + 20);
-    tag_in[53] = (uint8_t)(ts2>>24); tag_in[54] = (uint8_t)(ts2>>16);
-    tag_in[55] = (uint8_t)(ts2>>8);  tag_in[56] = (uint8_t)ts2;
+    tag_in[53] = (uint8_t)(ts2 >> 24); tag_in[54] = (uint8_t)(ts2 >> 16);
+    tag_in[55] = (uint8_t)(ts2 >> 8);  tag_in[56] = (uint8_t)ts2;
     uint8_t tag_g[32];
     hmac_sha256(tik_gnb, 32, tag_in, 57, tag_g);
 
-    /* Step 3-4: MD_i verifies TAG_g directly under 4-DH (DT_j cannot forge TAG_g!) and punctures slot_m */
-    fq_t a_m = ctx->md_pool.a_im[slot_m];
-    fq_t e_m = ctx->md_pool.e_im[slot_m];
-    fq_t ask_m = fq_mul(a_m, ctx->sk_i);
-
-    ec_aff_t mK1 = ec_mul(e_m, C_gm);
-    ec_aff_t mK2 = ec_mul(e_m, ctx->pk_g[g_idx]);
-    ec_aff_t mK3 = ec_mul(ask_m, C_gm);
-    ec_aff_t mK4 = ec_mul(ask_m, ctx->pk_g[g_idx]);
-
+    /* Step 3-4: MD_i verifies TAG_{g,m} directly under 4-DH and punctures slot_m */
     uint8_t k_md[32], tik_md[32], tid_md[16];
-    sf_derive_4dh_keys(mK1, mK2, mK3, mK4, tkt->pid, ctx->id_g[g_idx],
-                       tkt->A_im, tkt->E_im, C_gm, k_md, tik_md, tid_md);
+    if (!sf_md_verify_step3(ctx, slot_m, g_idx, C_gm, tag_g, ts2, k_md, tik_md, tid_md)) {
+        return false;
+    }
 
-    uint8_t tag_md_chk[32];
-    hmac_sha256(tik_md, 32, tag_in, 57, tag_md_chk);
-    if (memcmp(tag_g, tag_md_chk, 32) != 0) return false;
-
-    /* Puncture one-time prekey slot immediately for true per-handover PFS! */
     ctx->md_pool.a_im[slot_m] = u256_zero();
     ctx->md_pool.e_im[slot_m] = u256_zero();
     ctx->md_pool.punctured[slot_m] = true;
 
     /* Step 4e-5a: 288-bit single-packet wireless attachment (128-bit TID + 128-bit MAC_4 + 32-bit TS_4) */
-    uint32_t ts4 = ts2 + 1;
+    uint32_t ts4 = ts2 + 1U;
     uint8_t ack_in[20];
     memcpy(ack_in, tid_md, 16);
-    ack_in[16] = (uint8_t)(ts4>>24); ack_in[17] = (uint8_t)(ts4>>16);
-    ack_in[18] = (uint8_t)(ts4>>8);  ack_in[19] = (uint8_t)ts4;
+    ack_in[16] = (uint8_t)(ts4 >> 24); ack_in[17] = (uint8_t)(ts4 >> 16);
+    ack_in[18] = (uint8_t)(ts4 >> 8);  ack_in[19] = (uint8_t)ts4;
     uint8_t mac4_full[32], mac4_gnb_full[32];
     hmac_sha256(tik_md, 32, ack_in, 20, mac4_full);
     hmac_sha256(tik_gnb, 32, ack_in, 20, mac4_gnb_full);
     if (memcmp(tid_md, tid_gnb, 16) != 0 || memcmp(mac4_full, mac4_gnb_full, 16) != 0) return false;
 
+    memcpy(tid_out, tid_md, 16);
     memcpy(k_gnb_out, k_gnb, 32);
     return true;
 }
@@ -1123,13 +1312,13 @@ int main(void) {
 
     ec_aff_t qG = ec_mul(FQ_Q, SECP256K1_G);
     if (!qG.inf) {
-        fprintf(stderr, "FATAL: q*G != O!\n");
+        fprintf(stderr, "ERROR: q*G != O!\n");
         return 1;
     }
     printf("[SELF-TEST OK] 256-bit secp256k1 group arithmetic verified (q*G = O).\n");
 
     csprng_t rng;
-    csprng_init(&rng, "SF-DTHA-TR7960X-20261208");
+    csprng_init(&rng, "SF-DTHA-EVAL-20261209");
 
     const int TRIALS = 1000;
     const int CELLS_PER_TRAJ = 10;
@@ -1137,96 +1326,124 @@ int main(void) {
     int atk4_verbatim_dtha_ok = 0;
     int dtha_patched_honest_ok = 0;
     int sf_dtha_honest_ok = 0;
-    int atk3_h5_128bit_leak = 0;
 
     int atk1_dtha_dt_impersonate_md = 0, atk1_dtha_dt_dual_mitm = 0;
     int atk1_sf_dt_impersonate_md = 0,   atk1_sf_dt_dual_mitm = 0;
 
-    int atk2_dtha_pfs_compromised_sessions = 0; /* out of 10,000 */
-    int atk2_sf_pfs_compromised_sessions = 0;   /* out of 10,000 */
+    int atk2_dtha_ltk_only_recovered = 0;       /* out of 10,000: (sk_i, sk_g) only */
+    int atk2_dtha_domain_state_recovered = 0;   /* out of 10,000: (sk_i, a_i, GUTI_i) resident state */
+    int atk2_sf_post_puncture_recovered = 0;    /* out of 10,000: post-puncture full state */
     int sf_eck_esl_broken = 0;
 
-    int atk3a_dtha_cross_gnb_linked = 0, atk3a_sf_cross_gnb_linked = 0;
-    int sf_unlink_coin_hits = 0;
-    int atk3b_dtha_batch_forged = 0, atk3b_sf_batch_forged = 0;
+    int atk3a_dtha_wired_api_linked = 0;
+    int atk3a_dtha_wireless_linked = 0;
+    int atk3a_sf_any_channel_linked = 0;
 
-    int atk5_proverif_reach_termv = 0, atk5_proverif_reach_termgnb = 0;
+    int atk3b_dtha_batch_split_accepted = 0;
+    int atk3b_sf_batch_split_accepted = 0;
 
-    dtha_ctx_t dctx;
-    dtha_setup_and_delegate(&dctx, &rng);
-
+    dtha_ctx_t dctx, dctx_other;
     sf_dtha_ctx_t sctx;
-    sf_dtha_setup_and_batch_delegate(&sctx, &rng);
+    sf_dtha_system_keygen(&sctx, &rng);
 
-    printf("Executing %d trials (including %d x %d = %d trajectory handovers)...\n",
+    printf("Executing %d independent trials (%d x %d = %d trajectory handovers)...\n",
            TRIALS, TRIALS, CELLS_PER_TRAJ, TRIALS * CELLS_PER_TRAJ);
 
     for (int tr = 0; tr < TRIALS; tr++) {
-        /* Refresh per-trial contexts periodically while keeping 10-cell trajectory per trial */
-        if (tr % 25 == 0) {
-            dtha_setup_and_delegate(&dctx, &rng);
-        }
-        sf_dtha_setup_and_batch_delegate(&sctx, &rng);
+        dtha_setup_and_delegate(&dctx, &rng);
+        dtha_setup_and_delegate(&dctx_other, &rng);
+        if (!sf_dtha_batch_delegate(&sctx, &rng)) return 1;
 
-        /* 1. ATK-4: Verbatim DTHA (Step 4e H_4 vs Step 5a H_2) vs Patched DTHA* */
-        dtha_req_t vreq, preq0, preq1;
+        /* 1. Verbatim DTHA (Step 4e H_4 vs Step 5a H_2) vs Typo-Repaired DTHA* */
+        dtha_req_t vreq, preq[10];
         dtha_air_capture_t vcap, pcap[10];
-        int leak_bits = 0, pleak = 0;
-        if (dtha_run_handover(&dctx, 0, false, &rng, &vreq, &vcap, &leak_bits)) {
+        if (dtha_run_handover(&dctx, 0, false, &rng, &vreq, &vcap)) {
             atk4_verbatim_dtha_ok++;
         }
-        if (leak_bits == 128) atk3_h5_128bit_leak++;
-
-        if (dtha_run_handover(&dctx, 0, true, &rng, &preq0, &pcap[0], &pleak)) {
-            dtha_patched_honest_ok++;
-        }
-
-        /* 2. ATK-2: 10-cell proactive handover trajectory followed by Corrupt(MD_i) */
-        for (int m = 1; m < CELLS_PER_TRAJ; m++) {
-            dtha_req_t rm;
-            dtha_run_handover(&dctx, m, true, &rng, &rm, &pcap[m], &pleak);
-            if (m == 1) preq1 = rm;
-        }
-        /* Future Corrupt(MD_i) reveals (sk_i, a_i, guti) still held in MD_i memory! */
+        bool dtha_all10 = true;
         for (int m = 0; m < CELLS_PER_TRAJ; m++) {
-            ec_aff_t K_rec = ec_mul(fq_mul(dctx.a_i, dctx.sk_i), pcap[m].C_g);
-            uint8_t kbuf[65], k_rec[16];
-            ec_encode_compressed(K_rec, kbuf);
-            memcpy(kbuf + 33, dctx.guti, 16);
-            memcpy(kbuf + 49, pcap[m].id_g, 16);
-            dtha_H2_128(kbuf, 65, k_rec);
-            if (memcmp(k_rec, pcap[m].k_gnb, 16) == 0) {
-                atk2_dtha_pfs_compromised_sessions++;
+            if (!dtha_run_handover(&dctx, m, true, &rng, &preq[m], &pcap[m])) {
+                dtha_all10 = false;
+            }
+        }
+        if (dtha_all10) dtha_patched_honest_ok++;
+
+        /* 2. ATK-2: (A) Long-term-key-only compromise (sk_i, sk_g[m]) vs
+         *           (B) Intra-AMF resident-state compromise (sk_i, a_i, GUTI_i) */
+        fq_t sk_i_inv = fq_inv(dctx.sk_i);
+        ec_aff_t ai_P = ec_mul(sk_i_inv, dctx.A_i); /* a_i * P */
+        for (int m = 0; m < CELLS_PER_TRAJ; m++) {
+            /* (A) Pure long-term keys (sk_i, sk_g[m]) without a_i: best non-CDH candidate */
+            fq_t sk_gm_inv = fq_inv(dctx.sk_g[m]);
+            ec_aff_t cg_P = ec_mul(sk_gm_inv, pcap[m].C_g); /* c_{g,m} * P */
+            ec_aff_t K_ltk_guess = ec_mul(fq_mul(dctx.sk_i, dctx.sk_g[m]), ec_add_aff(ai_P, cg_P));
+            uint8_t ltk_buf[65], k_ltk[16];
+            ec_encode_compressed(K_ltk_guess, ltk_buf);
+            memcpy(ltk_buf + 33, dctx.guti, 16);
+            memcpy(ltk_buf + 49, pcap[m].id_g, 16);
+            dtha_H2_128(ltk_buf, 65, k_ltk);
+            if (memcmp(k_ltk, pcap[m].k_gnb, 16) == 0) {
+                atk2_dtha_ltk_only_recovered++;
+            }
+
+            /* (B) Intra-AMF resident-state compromise leaking (sk_i, a_i, GUTI_i) */
+            ec_aff_t K_state = ec_mul(fq_mul(dctx.a_i, dctx.sk_i), pcap[m].C_g);
+            uint8_t sbuf[65], k_state[16];
+            ec_encode_compressed(K_state, sbuf);
+            memcpy(sbuf + 33, dctx.guti, 16);
+            memcpy(sbuf + 49, pcap[m].id_g, 16);
+            dtha_H2_128(sbuf, 65, k_state);
+            if (memcmp(k_state, pcap[m].k_gnb, 16) == 0) {
+                atk2_dtha_domain_state_recovered++;
             }
         }
 
-        /* SF-DTHA 10-cell trajectory with per-handover puncturing */
+        /* SF-DTHA 10-cell trajectory with immediate per-handover puncturing */
         sf_req_t sreqs[10];
         ec_aff_t sCg[10];
+        uint8_t stid[10][16];
         uint8_t sk_true[10][32];
-        bool all10_ok = true;
+        bool sf_all10 = true;
         for (int m = 0; m < CELLS_PER_TRAJ; m++) {
-            if (!sf_run_handover(&sctx, m, m, &rng, &sreqs[m], &sCg[m], sk_true[m])) {
-                all10_ok = false;
+            if (!sf_run_handover(&sctx, m, m, &rng, &sreqs[m], &sCg[m], stid[m], sk_true[m])) {
+                sf_all10 = false;
             }
         }
-        if (all10_ok) sf_dtha_honest_ok++;
+        if (sf_all10) sf_dtha_honest_ok++;
 
-        /* Future Corrupt(MD_i) + Corrupt(DT_j) + Corrupt(gNB_0..9): slots 0..9 have a_im == e_im == 0! */
+        /* Attempt post-puncture key recovery on SF-DTHA given full compromised MD+DT+gNB memory */
         for (int m = 0; m < CELLS_PER_TRAJ; m++) {
-            if (!u256_is_zero(sctx.md_pool.a_im[m]) || !u256_is_zero(sctx.md_pool.e_im[m])) {
-                atk2_sf_pfs_compromised_sessions++;
+            fq_t am_res = sctx.md_pool.a_im[m];
+            fq_t em_res = sctx.md_pool.e_im[m];
+            ec_aff_t rK1 = ec_mul(em_res, sCg[m]);
+            ec_aff_t rK2 = ec_mul(sctx.sk_g[m], sreqs[m].E_im);
+            ec_aff_t rK3 = ec_mul(fq_mul(am_res, sctx.sk_i), sCg[m]);
+            ec_aff_t rK4 = ec_mul(sctx.sk_g[m], sreqs[m].A_im);
+            uint8_t k_rec[32], tik_rec[32], tid_rec[16];
+            sf_derive_4dh_keys(rK1, rK2, rK3, rK4, sreqs[m].pid, sctx.id_g[m],
+                               sreqs[m].A_im, sreqs[m].E_im, sCg[m], k_rec, tik_rec, tid_rec);
+            if (memcmp(k_rec, sk_true[m], 32) == 0) {
+                atk2_sf_post_puncture_recovered++;
             }
         }
-        /* eCK ESL check on fresh slot 10: Reveal(a_10, e_10, c_g) without (sk_i, sk_g) cannot form K4 = a*sk_i*sk_g*P */
+
+        /* eCK ESL check on fresh slot 10: Reveal(a_10, e_10, c_g) without (sk_i, sk_g) */
         fq_t c_esl = csprng_fq_nonzero(&rng);
         ec_aff_t K4_true = ec_mul(fq_mul(sctx.md_pool.a_im[10], fq_mul(sctx.sk_i, sctx.sk_g[0])), SECP256K1_G);
-        /* Without sk_i or sk_g, best attacker guess using only (a_10, e_10, c_esl, pk_i, pk_g) */
         ec_aff_t K4_guess = ec_mul(fq_mul(sctx.md_pool.a_im[10], c_esl), sctx.pk_g[0]);
         if (ec_aff_eq(K4_true, K4_guess)) sf_eck_esl_broken++;
 
-        /* 3. ATK-1: Compromised Digital Twin Corrupt(DT_j) Dual-Sided MitM & MD_i Impersonation */
-        /* On DTHA*: DT_j picks tilde_a, sets tilde_A = tilde_a * P, signs with valid delta_j */
+        /* 3. ATK-1: Active Corrupt(DT_j) holding ONLY DT_j long-term keys (sk_j, k_ij) + transcript */
+        uint8_t w2_in[37], w2_mask[32], del_rec_be[32];
+        ec_encode_compressed(ec_mul(dctx.sk_j, dctx.R_j), w2_in);
+        uint32_t n2 = dctx.nonce_i + 2U;
+        w2_in[33] = (uint8_t)(n2 >> 24); w2_in[34] = (uint8_t)(n2 >> 16);
+        w2_in[35] = (uint8_t)(n2 >> 8);  w2_in[36] = (uint8_t)n2;
+        dtha_H2_256(w2_in, 37, w2_mask);
+        for (int b = 0; b < 32; b++) del_rec_be[b] = dctx.w2_del[b] ^ w2_mask[b];
+        fq_t delta_rec = u256_from_be_bytes(del_rec_be);
+
+        /* (a) gNB-side substitution tilde_A = tilde_a * G and full Step 5a MAC_4 check */
         fq_t tilde_a = csprng_fq_nonzero(&rng);
         ec_aff_t tilde_A = ec_mul(tilde_a, SECP256K1_G);
         fq_t b_rogue = csprng_fq_nonzero(&rng);
@@ -1236,38 +1453,94 @@ int main(void) {
         fq_t h3_r = dtha_H0_pt_bytes(tilde_A, tsr_b, 4);
         ec_aff_t Z_r = ec_mul(fq_add(dctx.sk_j, b_rogue), dctx.pk_g[0]);
         fq_t h4_r = dtha_H0_pt_bytes(Z_r, dctx.id_j, 16);
-        fq_t lam_r = fq_add(fq_mul(dctx.delta_j, h3_r), fq_mul(b_rogue, h4_r));
+        fq_t lam_r = fq_add(fq_mul(delta_rec, h3_r), fq_mul(b_rogue, h4_r));
 
-        /* gNB_0 checks Step 2c on rogue tilde_A */
-        fq_t h1_chk = dtha_H0_pt_bytes(dctx.R_j, dctx.guti, 16);
-        fq_t h2_chk = dtha_H0_pt_bytes(dctx.pk_j, dctx.id_j, 16);
-        ec_aff_t g_in = ec_add_aff(dctx.pk_a1, ec_add_aff(ec_mul(h1_chk, dctx.bpk_a1), ec_mul(h2_chk, dctx.R_j)));
-        ec_aff_t g_rhs = ec_add_aff(ec_mul(h3_r, g_in), ec_mul(h4_r, B_rogue));
-        bool gnb_accepts_rogue_dt = ec_aff_eq(ec_mul(lam_r, SECP256K1_G), g_rhs);
+        dtha_req_t rreq;
+        memcpy(rreq.guti, dctx.guti, 16);
+        memcpy(rreq.id_j, dctx.id_j, 16);
+        rreq.lambda_j = lam_r;
+        rreq.A_i = tilde_A;
+        rreq.B_j = B_rogue;
+        rreq.R_j = dctx.R_j;
+        rreq.ts1 = ts_r;
+        bool gnb_step2c_ok = dtha_verify_single_req(&dctx, 0, dctx.pk_j, &rreq);
 
         fq_t cg_v = csprng_fq_nonzero(&rng);
         fq_t csk_v = fq_mul(cg_v, dctx.sk_g[0]);
         ec_aff_t Cg_v = ec_mul(csk_v, SECP256K1_G);
         ec_aff_t Kgnb_v = ec_mul(csk_v, tilde_A);
-        ec_aff_t Kdt_gnb = ec_mul(tilde_a, Cg_v); /* DT computes gNB's exact K_i! */
-        if (gnb_accepts_rogue_dt && ec_aff_eq(Kgnb_v, Kdt_gnb)) {
-            atk1_dtha_dt_impersonate_md++;
-        }
-        /* Second half of MitM: DT sends tilde_C = tilde_c * P to MD_i protected under k_ij! */
+        uint8_t kg_vbuf[65], kg_true[16], tik_g_true[16], tid_g_true[16], tid_gbuf[48];
+        ec_encode_compressed(Kgnb_v, kg_vbuf);
+        memcpy(kg_vbuf + 33, dctx.guti, 16);
+        memcpy(kg_vbuf + 49, dctx.id_g[0], 16);
+        dtha_H2_128(kg_vbuf, 65, kg_true);
+        dtha_KDF_128(kg_true, "Int", tik_g_true);
+        memcpy(tid_gbuf, kg_true, 16);
+        memcpy(tid_gbuf + 16, dctx.guti, 16);
+        memcpy(tid_gbuf + 32, dctx.id_g[0], 16);
+        dtha_H4_128(tid_gbuf, 48, tid_g_true);
+
+        /* Rogue DT computes gNB's key and sends forged wireless Step 4e MAC_4 to gNB Step 5a */
+        ec_aff_t Kdt_gnb = ec_mul(tilde_a, Cg_v);
+        uint8_t kg_dtbuf[65], kg_dt[16], tik_dt[16], tid_dt[16], mac4_forged[16], mac4_gnb_exp[16], m4in[36];
+        ec_encode_compressed(Kdt_gnb, kg_dtbuf);
+        memcpy(kg_dtbuf + 33, dctx.guti, 16);
+        memcpy(kg_dtbuf + 49, dctx.id_g[0], 16);
+        dtha_H2_128(kg_dtbuf, 65, kg_dt);
+        dtha_KDF_128(kg_dt, "Int", tik_dt);
+        memcpy(tid_gbuf, kg_dt, 16);
+        dtha_H4_128(tid_gbuf, 48, tid_dt);
+        uint32_t ts4_r = ts_r + 3U;
+        memcpy(m4in, tik_dt, 16); memcpy(m4in + 16, tid_dt, 16);
+        m4in[32] = (uint8_t)(ts4_r>>24); m4in[33] = (uint8_t)(ts4_r>>16);
+        m4in[34] = (uint8_t)(ts4_r>>8);  m4in[35] = (uint8_t)ts4_r;
+        dtha_H2_128(m4in, 36, mac4_forged);
+        memcpy(m4in, tik_g_true, 16); memcpy(m4in + 16, tid_g_true, 16);
+        dtha_H2_128(m4in, 36, mac4_gnb_exp);
+        bool gnb_step5a_ok = gnb_step2c_ok &&
+                             (memcmp(tid_dt, tid_g_true, 16) == 0) &&
+                             (memcmp(mac4_forged, mac4_gnb_exp, 16) == 0);
+        if (gnb_step5a_ok) atk1_dtha_dt_impersonate_md++;
+
+        /* (b) MD-side substitution tilde_C = tilde_c * G under k_ij and full MD Step 4d MAC_3 check */
         fq_t tilde_c = csprng_fq_nonzero(&rng);
         ec_aff_t tilde_C = ec_mul(tilde_c, SECP256K1_G);
-        ec_aff_t Kdt_md = ec_mul(tilde_c, dctx.A_i); /* == tilde_c * a_i * sk_i * P */
-        ec_aff_t Kmd_v  = ec_mul(fq_mul(dctx.a_i, dctx.sk_i), tilde_C);
-        if (gnb_accepts_rogue_dt && ec_aff_eq(Kgnb_v, Kdt_gnb) && ec_aff_eq(Kdt_md, Kmd_v)) {
+        ec_aff_t Kdt_md = ec_mul(tilde_c, dctx.A_i);
+        uint8_t kmd_dtbuf[65], kmd_dt[16], tik_md_dt[16], tid_md_dt[16], h5_dtbuf[48];
+        ec_encode_compressed(Kdt_md, kmd_dtbuf);
+        memcpy(kmd_dtbuf + 33, dctx.guti, 16);
+        memcpy(kmd_dtbuf + 49, dctx.id_g[0], 16);
+        dtha_H2_128(kmd_dtbuf, 65, kmd_dt);
+        dtha_KDF_128(kmd_dt, "Int", tik_md_dt);
+        memcpy(tid_gbuf, kmd_dt, 16);
+        dtha_H4_128(tid_gbuf, 48, tid_md_dt);
+        memcpy(h5_dtbuf, tik_md_dt, 16);
+        memcpy(h5_dtbuf + 16, tid_md_dt, 16);
+        memcpy(h5_dtbuf + 32, dctx.id_j, 16);
+        fq_t h5_forged = dtha_H5_scalar(h5_dtbuf, 48);
+        uint8_t h5_forged_be[32], mac3_forged_in[85], mac3_forged[32], h6_forged[32], k_md_accepted[16];
+        u256_to_be_bytes(h5_forged, h5_forged_be);
+        uint32_t ts3_r = ts_r + 2U;
+        memcpy(mac3_forged_in, dctx.k_ij, 32);
+        ec_encode_compressed(ec_mul(h5_forged, tilde_C), mac3_forged_in + 32);
+        memcpy(mac3_forged_in + 65, dctx.id_g[0], 16);
+        mac3_forged_in[81] = (uint8_t)(ts3_r>>24); mac3_forged_in[82] = (uint8_t)(ts3_r>>16);
+        mac3_forged_in[83] = (uint8_t)(ts3_r>>8);  mac3_forged_in[84] = (uint8_t)ts3_r;
+        dtha_H2_256(mac3_forged_in, 85, mac3_forged);
+        for (int b = 0; b < 32; b++) h6_forged[b] = h5_forged_be[b] ^ mac3_forged[b];
+
+        bool md_step4d_ok = dtha_patched_md_accepts_step3(&dctx, tilde_C, dctx.id_g[0],
+                                                          h6_forged, ts3_r, k_md_accepted);
+        if (gnb_step5a_ok && md_step4d_ok && memcmp(kmd_dt, k_md_accepted, 16) == 0) {
             atk1_dtha_dt_dual_mitm++;
         }
 
-        /* On SF-DTHA: Corrupt(DT_j) attempts to substitute tilde_E into slot 11 */
+        /* On SF-DTHA: Corrupt(DT_j) attempts (a) substituting tilde_E at gNB and (b) forging Step 3 TAG at MD */
         sf_req_t srogue;
         const sf_ticket_t *t11 = &sctx.tickets[11];
         memcpy(srogue.pid, t11->pid, 16);
         srogue.A_im = t11->A_im;
-        srogue.E_im = tilde_A; /* Substituted by rogue DT! */
+        srogue.E_im = tilde_A;
         srogue.D_jm = t11->D_jm;
         srogue.R_m  = t11->R_m;
         srogue.B_m  = B_rogue;
@@ -1278,149 +1551,137 @@ int main(void) {
         if (sf_verify_single_req(&sctx, 0, &srogue)) {
             atk1_sf_dt_impersonate_md++;
         }
-        /* Corrupt(DT_j) attempts to send fake tilde_C to MD_i without knowing sk_g or (a_11, e_11) */
-        ec_aff_t fake_K2 = ec_mul(tilde_c, t11->E_im); /* lacks sk_g * E_11! */
-        ec_aff_t true_K2 = ec_mul(sctx.md_pool.e_im[11], sctx.pk_g[0]);
-        if (ec_aff_eq(fake_K2, true_K2)) {
+        /* Corrupt(DT_j) sends tilde_C = tilde_c * G with best forged TAG_{g,11} to MD_i Step 4 */
+        ec_aff_t fK1 = ec_mul(tilde_c, t11->E_im);
+        ec_aff_t fK2 = ec_mul(tilde_c, sctx.pk_g[0]); /* lacks CDH(E_{i,11}, pk_{g0}) */
+        ec_aff_t fK3 = ec_mul(tilde_c, t11->A_im);
+        ec_aff_t fK4 = ec_mul(sctx.d_jm[11], sctx.pk_g[0]);
+        uint8_t fk[32], ftik[32], ftid[16], ftag_in[57], ftag[32], mk[32], mtik[32], mtid[16];
+        sf_derive_4dh_keys(fK1, fK2, fK3, fK4, t11->pid, sctx.id_g[0],
+                           t11->A_im, t11->E_im, tilde_C, fk, ftik, ftid);
+        uint32_t ts2_f = ts_r + 1U;
+        ftag_in[0] = 11; ftag_in[1] = 0; ftag_in[2] = 0; ftag_in[3] = 0;
+        memcpy(ftag_in + 4, sctx.id_g[0], 16);
+        ec_encode_compressed(tilde_C, ftag_in + 20);
+        ftag_in[53] = (uint8_t)(ts2_f>>24); ftag_in[54] = (uint8_t)(ts2_f>>16);
+        ftag_in[55] = (uint8_t)(ts2_f>>8);  ftag_in[56] = (uint8_t)ts2_f;
+        hmac_sha256(ftik, 32, ftag_in, 57, ftag);
+        if (sf_md_verify_step3(&sctx, 11, 0, tilde_C, ftag, ts2_f, mk, mtik, mtid)) {
             atk1_sf_dt_dual_mitm++;
         }
 
-        /* 4. ATK-3a: Cross-gNB Trajectory Linkability (Cell 0 vs Cell 1) */
-        if (memcmp(preq0.guti, preq1.guti, 16) == 0 &&
-            memcmp(preq0.id_j, preq1.id_j, 16) == 0 &&
-            ec_aff_eq(preq0.A_i, preq1.A_i) &&
-            ec_aff_eq(preq0.R_j, preq1.R_j)) {
-            atk3a_dtha_cross_gnb_linked++;
+        /* 4. ATK-3a: Wired API Step 1d vs Wireless Steps 3d/4e Cross-Cell Linkability (Cell 0 vs Cell 1) */
+        if (memcmp(preq[0].guti, preq[1].guti, 16) == 0 &&
+            memcmp(preq[0].id_j, preq[1].id_j, 16) == 0 &&
+            ec_aff_eq(preq[0].A_i, preq[1].A_i) &&
+            ec_aff_eq(preq[0].R_j, preq[1].R_j)) {
+            atk3a_dtha_wired_api_linked++;
+        }
+        if (ec_aff_eq(pcap[0].C_g, pcap[1].C_g) ||
+            memcmp(pcap[0].h6, pcap[1].h6, 32) == 0 ||
+            memcmp(pcap[0].tid, pcap[1].tid, 16) == 0 ||
+            memcmp(pcap[0].mac4, pcap[1].mac4, 16) == 0) {
+            atk3a_dtha_wireless_linked++;
         }
         if (memcmp(sreqs[0].pid, sreqs[1].pid, 16) == 0 ||
             ec_aff_eq(sreqs[0].A_im, sreqs[1].A_im) ||
             ec_aff_eq(sreqs[0].E_im, sreqs[1].E_im) ||
-            ec_aff_eq(sreqs[0].R_m, sreqs[1].R_m)) {
-            atk3a_sf_cross_gnb_linked++;
+            ec_aff_eq(sreqs[0].D_jm, sreqs[1].D_jm) ||
+            ec_aff_eq(sreqs[0].R_m, sreqs[1].R_m) ||
+            ec_aff_eq(sCg[0], sCg[1]) ||
+            memcmp(stid[0], stid[1], 16) == 0) {
+            atk3a_sf_any_channel_linked++;
         }
-        /* Empirical two-world unlinkability distinguisher on SF-DTHA (same MD vs independent MD) */
-        int coin = (int)(rng.ctr & 1ULL);
-        uint8_t pid_chal[16];
-        ec_aff_t A_chal;
-        if (coin == 0) {
-            memcpy(pid_chal, sreqs[1].pid, 16);
-            A_chal = sreqs[1].A_im;
-        } else {
-            csprng_bytes(&rng, pid_chal, 16);
-            A_chal = ec_mul(csprng_fq_nonzero(&rng), SECP256K1_G);
-        }
-        sha256_ctx_t uc; sha256_init(&uc);
-        sha256_update(&uc, sreqs[0].pid, 16); sha256_update_pt(&uc, sreqs[0].A_im);
-        sha256_update(&uc, pid_chal, 16);     sha256_update_pt(&uc, A_chal);
-        uint8_t udig[32]; sha256_final(&uc, udig);
-        if ((int)(udig[0] & 1U) == coin) sf_unlink_coin_hits++;
 
-        /* 5. ATK-3b: Unweighted Batch-Splitting Forgery (lambda_0 + Delta, lambda_1 - Delta) */
+        /* 5. ATK-3b: Two-Request Batch-Splitting Soundness Check at gNB_0 */
+        /* Build a second distinct valid DTHA* request from a second user/DT targeted at dctx's gNB_0 */
+        dctx_other.sk_g[0] = dctx.sk_g[0];
+        dctx_other.pk_g[0] = dctx.pk_g[0];
+        dctx_other.sk_a1   = dctx.sk_a1;
+        dctx_other.pk_a1   = dctx.pk_a1;
+        dctx_other.x_a1    = dctx.x_a1;
+        dctx_other.bpk_a1  = dctx.bpk_a1;
+        fq_t r_o = csprng_fq_nonzero(&rng);
+        dctx_other.R_j = ec_mul(r_o, SECP256K1_G);
+        fq_t h1_o = dtha_H0_pt_bytes(dctx_other.R_j, dctx_other.guti, 16);
+        fq_t h2_o = dtha_H0_pt_bytes(dctx_other.pk_j, dctx_other.id_j, 16);
+        dctx_other.delta_j = fq_add(dctx.sk_a1, fq_add(fq_mul(dctx.x_a1, h1_o), fq_mul(r_o, h2_o)));
+
+        dtha_req_t d_pair[2];
+        dtha_air_capture_t cap_o;
+        d_pair[0] = preq[0];
+        dtha_run_handover(&dctx_other, 0, true, &rng, &d_pair[1], &cap_o);
+
         fq_t delta_split = csprng_fq_nonzero(&rng);
-        /* In DTHA Step 2c (line 453), sum(lambda_j)*P cancels +Delta and -Delta identically! */
-        fq_t d_lam0_bad = fq_add(preq0.lambda_j, delta_split);
-        fq_t d_lam1_bad = fq_sub(preq0.lambda_j, delta_split);
-        ec_aff_t d_batch_lhs = ec_mul(fq_add(d_lam0_bad, d_lam1_bad), SECP256K1_G);
-        ec_aff_t d_hon_single = ec_mul(preq0.lambda_j, SECP256K1_G);
-        if (!u256_eq(d_lam0_bad, preq0.lambda_j) &&
-            ec_aff_eq(d_batch_lhs, ec_add_aff(d_hon_single, d_hon_single))) {
-            atk3b_dtha_batch_forged++;
+        d_pair[0].lambda_j = fq_add(d_pair[0].lambda_j, delta_split);
+        d_pair[1].lambda_j = fq_sub(d_pair[1].lambda_j, delta_split);
+        ec_aff_t pk_j_pair[2] = {dctx.pk_j, dctx_other.pk_j};
+
+        bool d_single0 = dtha_verify_single_req(&dctx, 0, pk_j_pair[0], &d_pair[0]);
+        bool d_single1 = dtha_verify_single_req(&dctx, 0, pk_j_pair[1], &d_pair[1]);
+        if (!d_single0 && !d_single1 && dtha_verify_batch_reqs(&dctx, 0, pk_j_pair, d_pair, 2)) {
+            atk3b_dtha_batch_split_accepted++;
         }
-        sf_req_t sb_bad[2] = {sreqs[0], sreqs[1]};
-        /* Both sreqs[0] and sreqs[1] re-targeted to g_idx=0 first, then corrupted by +/- delta_split */
-        sf_run_handover(&sctx, 12, 0, &rng, &sb_bad[0], &sCg[0], sk_true[0]);
-        sf_run_handover(&sctx, 13, 0, &rng, &sb_bad[1], &sCg[1], sk_true[1]);
+
+        sf_req_t sb_bad[2];
+        uint8_t stid_tmp[16];
+        sf_run_handover(&sctx, 12, 0, &rng, &sb_bad[0], &sCg[0], stid_tmp, sk_true[0]);
+        sf_run_handover(&sctx, 13, 0, &rng, &sb_bad[1], &sCg[1], stid_tmp, sk_true[1]);
         sb_bad[0].lambda_m = fq_add(sb_bad[0].lambda_m, delta_split);
         sb_bad[1].lambda_m = fq_sub(sb_bad[1].lambda_m, delta_split);
-        if (sf_verify_batch_reqs(&sctx, 0, sb_bad, 2, &rng)) {
-            atk3b_sf_batch_forged++;
-        }
-
-        /* 6. ATK-5: Faithful Symbolic Term-Algebra Check of Official DTHA.pv (lines 66-145) */
-        /* Deadlock 1: sign1(con1(h3,h4), ...) returns depth-1 con1(h3,h4), gNB matches depth-2 con1(con1(h1,h2),con1(h3,h4)) */
-        int dt_sign_arity_depth = 1;
-        int gnb_expect_arity_depth = 2;
-        bool pv_step1_ok = (dt_sign_arity_depth == gnb_expect_arity_depth);
-        /* Deadlock 2: DT multiplies xC_g = c_g*P by h5*b, gNB multiplies xB = b*P by sk_g*h5 (c_g != sk_g) */
-        bool pv_step2_ok = u256_eq(cg_v, dctx.sk_g[0]);
-        /* Deadlock 3: gNB uses H7 while V uses H1, and event termV passes 3-tuple vs acceptsgNB 7-tuple */
-        bool pv_step3_ok = false;
-        if (pv_step1_ok && pv_step2_ok && pv_step3_ok) {
-            atk5_proverif_reach_termv++;
-            atk5_proverif_reach_termgnb++;
+        if (!sf_verify_single_req(&sctx, 0, &sb_bad[0]) &&
+            !sf_verify_single_req(&sctx, 0, &sb_bad[1]) &&
+            sf_verify_batch_reqs(&sctx, 0, sb_bad, 2, &rng)) {
+            atk3b_sf_batch_split_accepted++;
         }
     }
 
-    double adv_unlink = ((double)sf_unlink_coin_hits / (double)TRIALS) - 0.5;
-    if (adv_unlink < 0.0) adv_unlink = -adv_unlink;
-
     /* =========================================================================
-     * 6. Same-Machine C11 Microbenchmarks (AMD Ryzen TR 7960X, 500 iterations)
+     * 6. Local C11 Microbenchmarks (secp256k1, 500 iterations)
      * ========================================================================= */
     const int BENCH = 500;
     LARGE_INTEGER t0, t1;
 
-    /* Benchmark 1: Batch Delegation (B = 16 tickets) total & amortized per handover */
+    /* Benchmark 1: SF-DTHA Batch Delegation (B = 16 tickets, including MD Schnorr + HMAC) */
+    sf_dtha_system_keygen(&sctx, &rng);
     QueryPerformanceCounter(&t0);
     for (int it = 0; it < 100; it++) {
-        sf_dtha_setup_and_batch_delegate(&sctx, &rng);
+        volatile bool dok = sf_dtha_batch_delegate(&sctx, &rng);
+        if (!dok) return 1;
     }
     QueryPerformanceCounter(&t1);
     double sf_batch16_del_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / ((double)freq.QuadPart * 100.0);
     double sf_per_slot_del_ms = sf_batch16_del_ms / (double)SF_BATCH_B;
 
-    /* Benchmark 2: Patched DTHA* full intra-AMF handover vs SF-DTHA full proactive + online attachment */
+    /* Benchmark 2: Typo-Repaired DTHA* full intra-AMF handover (all 15 scalar muls) */
+    dtha_setup_and_delegate(&dctx, &rng);
     QueryPerformanceCounter(&t0);
     for (int it = 0; it < BENCH; it++) {
-        dtha_req_t br; dtha_air_capture_t bc; int lb = 0;
-        volatile bool ok = dtha_run_handover(&dctx, it % 10, true, &rng, &br, &bc, &lb);
-        (void)ok;
+        dtha_req_t br; dtha_air_capture_t bc;
+        volatile bool ok = dtha_run_handover(&dctx, it % 10, true, &rng, &br, &bc);
+        if (!ok) return 1;
     }
     QueryPerformanceCounter(&t1);
     double dtha_handover_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / ((double)freq.QuadPart * (double)BENCH);
 
-    double sf_total_ho_ms = 0.0;
-    QueryPerformanceCounter(&t0);
-    for (int it = 0; it < BENCH; it++) {
-        int sl = it % SF_BATCH_B;
-        if (sl == 0) {
-            for (int m = 0; m < SF_BATCH_B; m++) {
-                sctx.md_pool.a_im[m] = u256_from_u64((uint64_t)(m + 2));
-                sctx.md_pool.e_im[m] = u256_from_u64((uint64_t)(m + 33));
-                sctx.md_pool.punctured[m] = false;
-                sctx.tickets[m].A_im = ec_mul(sctx.md_pool.a_im[m], sctx.pk_i);
-                sctx.tickets[m].E_im = ec_mul(sctx.md_pool.e_im[m], SECP256K1_G);
-                fq_t r_m = u256_from_u64((uint64_t)(m + 77));
-                sctx.tickets[m].R_m = ec_mul(r_m, SECP256K1_G);
-                fq_t h1m = sf_hash_del(sctx.id_a1, sctx.tickets[m].pid, sctx.tickets[m].A_im,
-                                       sctx.tickets[m].E_im, sctx.tickets[m].D_jm, sctx.tickets[m].R_m);
-                sctx.tickets[m].delta_m = fq_add(sctx.sk_a1, fq_mul(r_m, h1m));
-            }
-        }
-        sf_req_t sr; ec_aff_t sc; uint8_t skb[32];
-        volatile bool ok = sf_run_handover(&sctx, sl, it % 10, &rng, &sr, &sc, skb);
-        (void)ok;
-    }
-    QueryPerformanceCounter(&t1);
-    /* Subtract occasional B=16 re-seed overhead by measuring pure single handover directly */
-    sf_dtha_setup_and_batch_delegate(&sctx, &rng);
+    /* Benchmark 3: SF-DTHA full proactive 4-DH handover + online attachment (13 scalar muls) */
     LARGE_INTEGER th0, th1;
     double sum_sf_ho = 0.0;
     for (int rep = 0; rep < 32; rep++) {
-        sf_dtha_setup_and_batch_delegate(&sctx, &rng);
+        if (!sf_dtha_batch_delegate(&sctx, &rng)) return 1;
         QueryPerformanceCounter(&th0);
         for (int m = 0; m < SF_BATCH_B; m++) {
-            sf_req_t sr; ec_aff_t sc; uint8_t skb[32];
-            volatile bool ok = sf_run_handover(&sctx, m, m % 10, &rng, &sr, &sc, skb);
-            (void)ok;
+            sf_req_t sr; ec_aff_t sc; uint8_t st[16], skb[32];
+            volatile bool ok = sf_run_handover(&sctx, m, m % 10, &rng, &sr, &sc, st, skb);
+            if (!ok) return 1;
         }
         QueryPerformanceCounter(&th1);
         sum_sf_ho += (double)(th1.QuadPart - th0.QuadPart) * 1000.0 / (double)freq.QuadPart;
     }
-    sf_total_ho_ms = sum_sf_ho / (32.0 * (double)SF_BATCH_B);
+    double sf_total_ho_ms = sum_sf_ho / (32.0 * (double)SF_BATCH_B);
 
-    /* Benchmark 3: Online cell-entry attachment latency (MD_i Step 4e + gNB Step 5a = 2 HMACs) */
-    uint8_t tik_b[32] = {1}, tid_b[16] = {2}, ack_b[20] = {3}, mac_a[32], mac_b[32];
+    /* Benchmark 4: Online cell-entry attachment latency (MD_i Step 4e + gNB Step 5a = 2 HMACs) */
+    uint8_t tik_b[32] = {1}, ack_b[20] = {3}, mac_a[32], mac_b[32];
     QueryPerformanceCounter(&t0);
     for (int it = 0; it < 10000; it++) {
         ack_b[19] = (uint8_t)it;
@@ -1429,15 +1690,14 @@ int main(void) {
         if (mac_a[0] != mac_b[0]) return 1;
     }
     QueryPerformanceCounter(&t1);
-    (void)tid_b;
     double sf_online_attach_us = (double)(t1.QuadPart - t0.QuadPart) * 1000000.0 / ((double)freq.QuadPart * 10000.0);
 
-    /* Benchmark 4: gNB Randomized 128-bit Batch Verification across n_batch in {1, 8, 16} */
-    sf_dtha_setup_and_batch_delegate(&sctx, &rng);
+    /* Benchmark 5: gNB Randomized 128-bit Batch Verification across n_batch in {1, 8, 16} */
+    if (!sf_dtha_batch_delegate(&sctx, &rng)) return 1;
     sf_req_t valid_batch[16];
     for (int m = 0; m < 16; m++) {
-        ec_aff_t sc; uint8_t skb[32];
-        sf_run_handover(&sctx, m, 0, &rng, &valid_batch[m], &sc, skb);
+        ec_aff_t sc; uint8_t st[16], skb[32];
+        if (!sf_run_handover(&sctx, m, 0, &rng, &valid_batch[m], &sc, st, skb)) return 1;
     }
     double batch_ver_per_req_ms[3];
     int b_sizes[3] = {1, 8, 16};
@@ -1455,61 +1715,60 @@ int main(void) {
         batch_ver_per_req_ms[bi] = tot_ms / (double)nb;
     }
 
-    printf("\n=== 1,000-Trial Empirical Falsification & SF-DTHA Repair Summary ===\n");
-    printf("ATK-4  Verbatim DTHA Honest Handover (H4!=H2) : %d/%d (Patched DTHA*: %d/%d, SF-DTHA: %d/%d)\n",
+    printf("\n=== 1,000-Trial Local C11 Simulation Summary (secp256k1) ===\n");
+    printf("Honest Handover Completion (Verbatim / DTHA* / SF-DTHA) : %d/%d / %d/%d / %d/%d\n",
            atk4_verbatim_dtha_ok, TRIALS, dtha_patched_honest_ok, TRIALS, sf_dtha_honest_ok, TRIALS);
-    printf("ATK-1  Corrupt(DT) Impersonate MD / Dual-MitM : DTHA* %d/%d & %d/%d vs SF-DTHA %d/%d & %d/%d\n",
+    printf("ATK-1  Active Corrupt(DT) MD-Impers. / Dual-Sided MitM  : DTHA* %d/%d & %d/%d | SF-DTHA %d/%d & %d/%d\n",
            atk1_dtha_dt_impersonate_md, TRIALS, atk1_dtha_dt_dual_mitm, TRIALS,
            atk1_sf_dt_impersonate_md, TRIALS, atk1_sf_dt_dual_mitm, TRIALS);
-    printf("ATK-2  Retroactive PFS Compromised Handovers  : DTHA* %d/%d vs SF-DTHA %d/%d (eCK ESL: %d/%d)\n",
-           atk2_dtha_pfs_compromised_sessions, TRIALS * CELLS_PER_TRAJ,
-           atk2_sf_pfs_compromised_sessions, TRIALS * CELLS_PER_TRAJ, sf_eck_esl_broken, TRIALS);
-    printf("ATK-3a Cross-gNB Trajectory Linkability       : DTHA* %d/%d vs SF-DTHA %d/%d (Adv^Unlink=%.4f)\n",
-           atk3a_dtha_cross_gnb_linked, TRIALS, atk3a_sf_cross_gnb_linked, TRIALS, adv_unlink);
-    printf("ATK-3b Unweighted Batch-Splitting Forgery     : DTHA* %d/%d vs SF-DTHA %d/%d (128b h5 leak: %d/%d)\n",
-           atk3b_dtha_batch_forged, TRIALS, atk3b_sf_batch_forged, TRIALS, atk3_h5_128bit_leak, TRIALS);
-    printf("ATK-5  Official DTHA.pv Honest Reachability   : termV %d/%d, termgNB %d/%d (100%% vacuous)\n",
-           atk5_proverif_reach_termv, TRIALS, atk5_proverif_reach_termgnb, TRIALS);
-    printf("\n=== Same-Machine C11 secp256k1 Microbenchmarks (AMD Ryzen TR 7960X) ===\n");
-    printf("DTHA* Full Handover (no pairings in HO; 2 pairings in Del) : %.3f ms\n", dtha_handover_ms);
-    printf("SF-DTHA Full Proactive 4-DH Handover (0 pairings total!)   : %.3f ms\n", sf_total_ho_ms);
-    printf("SF-DTHA Online Wireless Attachment (MD + gNB 288-bit ACK)  : %.3f us\n", sf_online_attach_us);
-    printf("SF-DTHA Pairing-Free Batch-16 Delegation (total / per-HO)  : %.3f ms / %.3f ms\n",
+    printf("ATK-2A Pure Long-Term Keys (sk_i, sk_g) Past Key Leak   : DTHA* %d/%d (standard LTK PFS holds)\n",
+           atk2_dtha_ltk_only_recovered, TRIALS * CELLS_PER_TRAJ);
+    printf("ATK-2B Intra-AMF Resident State (sk_i,a_i,GUTI) Leak    : DTHA* %d/%d | SF-DTHA %d/%d (ESL: %d/%d)\n",
+           atk2_dtha_domain_state_recovered, TRIALS * CELLS_PER_TRAJ,
+           atk2_sf_post_puncture_recovered, TRIALS * CELLS_PER_TRAJ, sf_eck_esl_broken, TRIALS);
+    printf("ATK-3a Cross-Cell Link (DTHA* Wired API / DTHA* Air / SF): %d/%d / %d/%d / %d/%d\n",
+           atk3a_dtha_wired_api_linked, TRIALS, atk3a_dtha_wireless_linked, TRIALS,
+           atk3a_sf_any_channel_linked, TRIALS);
+    printf("ATK-3b Batch-Splitting Malleability Accepted (n=2)      : DTHA* %d/%d | SF-DTHA %d/%d\n",
+           atk3b_dtha_batch_split_accepted, TRIALS, atk3b_sf_batch_split_accepted, TRIALS);
+    printf("\n=== Same-Harness C11 secp256k1 Microbenchmarks ===\n");
+    printf("DTHA* Full Intra-AMF Handover (15 EC scalar muls, 0 pair): %.3f ms\n", dtha_handover_ms);
+    printf("SF-DTHA Full Proactive 4-DH Handover (13 EC scalar muls) : %.3f ms\n", sf_total_ho_ms);
+    printf("SF-DTHA Online Wireless Attachment (MD + gNB 288-bit ACK): %.3f us\n", sf_online_attach_us);
+    printf("SF-DTHA Pairing-Free Batch-16 Delegation (total / per-HO): %.3f ms / %.3f ms\n",
            sf_batch16_del_ms, sf_per_slot_del_ms);
-    printf("SF-DTHA 128-bit Batch Verify per request (n=1 / 8 / 16)    : %.3f / %.3f / %.3f ms\n",
+    printf("SF-DTHA 128-bit Batch Verify per request (n=1 / 8 / 16)  : %.3f / %.3f / %.3f ms\n",
            batch_ver_per_req_ms[0], batch_ver_per_req_ms[1], batch_ver_per_req_ms[2]);
 
     FILE *fp = fopen("benchmark_results.json", "wb");
     if (!fp) return 1;
     fprintf(fp, "{\n");
-    fprintf(fp, "  \"machine\": \"AMD Ryzen TR 7960X\",\n");
-    fprintf(fp, "  \"cpu\": \"AMD Ryzen Threadripper 7960X 24C/48T\",\n");
+    fprintf(fp, "  \"platform\": \"x86-64 workstation (AMD Ryzen Threadripper 7960X 24C/48T, Windows 11 x64)\",\n");
     fprintf(fp, "  \"compiler\": \"Clang 22.1.0 -O3 -std=c11 -Wall -Wextra -Werror\",\n");
-    fprintf(fp, "  \"curve\": \"secp256k1 (256-bit F_p and Z_q)\",\n");
+    fprintf(fp, "  \"curve\": \"secp256k1 (256-bit F_p and Z_q; non-pairing local simulation of intra-AMF phase)\",\n");
     fprintf(fp, "  \"trials\": %d,\n", TRIALS);
     fprintf(fp, "  \"trajectory_handovers\": %d,\n", TRIALS * CELLS_PER_TRAJ);
-    fprintf(fp, "  \"falsification_and_repair\": {\n");
-    fprintf(fp, "    \"atk4_verbatim_honest_ok\": {\"dtha\": %d, \"dtha_patched\": %d, \"sf_dtha\": %d},\n",
+    fprintf(fp, "  \"simulation_results\": {\n");
+    fprintf(fp, "    \"honest_handover_ok\": {\"dtha_verbatim_step4e_h4_vs_h2\": %d, \"dtha_patched\": %d, \"sf_dtha\": %d},\n",
             atk4_verbatim_dtha_ok, dtha_patched_honest_ok, sf_dtha_honest_ok);
-    fprintf(fp, "    \"atk1_corrupt_dt_mitm\": {\"dtha_impersonate_md\": %d, \"dtha_dual_mitm\": %d, \"sf_impersonate_md\": %d, \"sf_dual_mitm\": %d},\n",
+    fprintf(fp, "    \"atk1_corrupt_dt_active_mitm\": {\"dtha_patched_impersonate_md\": %d, \"dtha_patched_dual_mitm\": %d, \"sf_impersonate_md\": %d, \"sf_dual_mitm\": %d},\n",
             atk1_dtha_dt_impersonate_md, atk1_dtha_dt_dual_mitm, atk1_sf_dt_impersonate_md, atk1_sf_dt_dual_mitm);
-    fprintf(fp, "    \"atk2_retroactive_pfs_10k\": {\"dtha_patched\": %d, \"sf_dtha\": %d, \"sf_eck_esl_broken_1k\": %d},\n",
-            atk2_dtha_pfs_compromised_sessions, atk2_sf_pfs_compromised_sessions, sf_eck_esl_broken);
-    fprintf(fp, "    \"atk3a_cross_gnb_link\": {\"dtha_patched\": %d, \"sf_dtha\": %d, \"sf_empirical_adv_unlink\": %.6f},\n",
-            atk3a_dtha_cross_gnb_linked, atk3a_sf_cross_gnb_linked, adv_unlink);
-    fprintf(fp, "    \"atk3b_batch_splitting_forgery\": {\"dtha_patched\": %d, \"sf_dtha\": %d, \"dtha_h5_128bit_leak\": %d},\n",
-            atk3b_dtha_batch_forged, atk3b_sf_batch_forged, atk3_h5_128bit_leak);
-    fprintf(fp, "    \"atk5_proverif_reachability\": {\"termV\": %d, \"termgNB\": %d}\n",
-            atk5_proverif_reach_termv, atk5_proverif_reach_termgnb);
+    fprintf(fp, "    \"atk2_historical_key_exposure_10k\": {\"dtha_ltk_only_ski_skg\": %d, \"dtha_intra_domain_state_ski_ai_guti\": %d, \"sf_dtha_post_puncture\": %d, \"sf_eck_esl_broken_1k\": %d},\n",
+            atk2_dtha_ltk_only_recovered, atk2_dtha_domain_state_recovered, atk2_sf_post_puncture_recovered, sf_eck_esl_broken);
+    fprintf(fp, "    \"atk3a_cross_cell_linkability_1k\": {\"dtha_wired_api_step1d\": %d, \"dtha_wireless_steps3d_4e\": %d, \"sf_dtha_any_channel\": %d},\n",
+            atk3a_dtha_wired_api_linked, atk3a_dtha_wireless_linked, atk3a_sf_any_channel_linked);
+    fprintf(fp, "    \"atk3b_batch_splitting_malleability_1k\": {\"dtha_unweighted_step2c\": %d, \"sf_dtha_weighted_128b\": %d}\n",
+            atk3b_dtha_batch_split_accepted, atk3b_sf_batch_split_accepted);
     fprintf(fp, "  },\n");
     fprintf(fp, "  \"benchmarks_x86_64\": {\n");
-    fprintf(fp, "    \"dtha_patched_full_handover_ms\": %.4f,\n", dtha_handover_ms);
+    fprintf(fp, "    \"dtha_patched_full_intra_handover_ms\": %.4f,\n", dtha_handover_ms);
     fprintf(fp, "    \"sf_dtha_full_proactive_4dh_handover_ms\": %.4f,\n", sf_total_ho_ms);
     fprintf(fp, "    \"sf_dtha_online_wireless_attach_us\": %.4f,\n", sf_online_attach_us);
     fprintf(fp, "    \"sf_dtha_batch16_delegation_total_ms\": %.4f,\n", sf_batch16_del_ms);
     fprintf(fp, "    \"sf_dtha_batch16_delegation_per_ho_ms\": %.4f,\n", sf_per_slot_del_ms);
     fprintf(fp, "    \"sf_dtha_batch_verify_per_req_ms\": {\"n_1\": %.4f, \"n_8\": %.4f, \"n_16\": %.4f},\n",
             batch_ver_per_req_ms[0], batch_ver_per_req_ms[1], batch_ver_per_req_ms[2]);
+    fprintf(fp, "    \"intra_handover_ec_scalar_muls\": {\"dtha_total\": 15, \"dtha_md\": 2, \"dtha_dt\": 4, \"dtha_gnb\": 9, \"sf_total\": 13, \"sf_md\": 4, \"sf_dt\": 1, \"sf_gnb\": 8},\n");
     fprintf(fp, "    \"online_wireless_uplink_bits\": {\"dtha\": 288, \"sf_dtha\": 288},\n");
     fprintf(fp, "    \"bilinear_pairings_per_delegation\": {\"dtha\": 2, \"sf_dtha\": 0}\n");
     fprintf(fp, "  }\n");

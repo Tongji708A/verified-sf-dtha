@@ -11,6 +11,7 @@
 \usepackage{array}
 \usepackage{multirow}
 \usepackage{graphicx}
+\graphicspath{{./}{figures/}{paper/figures/}}
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta}
@@ -30,8 +31,6 @@
 \definecolor{fillAmber}{HTML}{FADBD2}
 \definecolor{fillTeal}{HTML}{D4EFE0}
 
-\newtheorem{theorem}{Theorem}
-\newtheorem{lemma}{Lemma}
 \newtheorem{proposition}{Proposition}
 
 \newcommand{\DT}{\texorpdfstring{\textsf{DTHA}}{DTHA}}
@@ -39,19 +38,19 @@
 
 \begin{document}
 
-\title{[Preliminary Work] Twin Hijacking, Trajectory Forward-Secrecy Collapse and Puncturable 4-DH Repair of 5G Digital-Twin Handover}
+\title{[Preliminary Work] A Preliminary Analysis of DTHA: Potential Issues and a Candidate Repair}
 
-\author{Hao~Xu,~\IEEEmembership{Member,~IEEE}%
-\thanks{\textbf{Preliminary Working Draft (December 2026, not yet peer-reviewed).} H.~Xu is with the College of Electronic and Information Engineering, Tongji University, Shanghai, China (electronic mail \texttt{hxu@tongji.edu.cn}). \textbf{Disclaimer and Rights Statement.} This preliminary manuscript reports independent non-commercial academic research provided strictly ``AS IS'' without warranty of any kind. All external schemes analyzed in this preliminary manuscript remain the exclusive intellectual property and credit of their respective original authors. Companion preliminary verification artifacts are archived at \url{https://github.com/Tongji708A/verified-sf-dtha}.}}
+\author{Hao~Xu%
+\thanks{\textbf{Preliminary Working Draft (December 2026, not yet peer reviewed, original authors not yet contacted).} Hao~Xu is with the College of Electronic and Information Engineering, Tongji University, Shanghai, China (electronic mail \texttt{hxu@tongji.edu.cn}). \textbf{Disclaimer and Original Authors' Rights.} This unrefereed manuscript reports independent non-commercial academic research provided strictly ``AS IS'' without warranty of any kind. All intellectual property, authorship and credit for external schemes analyzed herein belong exclusively to their respective original authors. Companion artifacts are archived at \url{https://github.com/Tongji708A/verified-sf-dtha}.}}
 
 \maketitle
 
 \begin{abstract}
-Proactive handover authentication in ultra-dense 5G and 6G networks offloads pre-attachment signaling to cloud digital twins (DTs) while keeping air-interface latency minimal. Li et al.\ recently proposed \DT{}, claiming extended Canetti--Krawczyk (eCK) session-key security, perfect forward secrecy (PFS), cross-cell unlinkability, batch soundness and ProVerif verification. We refute all five claims across the protocol specification, the Theorem~1 proof and the official \texttt{DTHA.pv} model over $256$-bit \texttt{secp256k1}. First, AMF delegation omits the mobile device (MD) key commitment $A_i = a_i \cdot pk_i$. A compromised cloud twin substitutes $\tilde{A}_i = \tilde{a} P$ and $\tilde{C}_{g2} = \tilde{c} P$ to hijack both session keys without MD or gNB secrets ($1000/1000$). Second, proactive operation forces the MD to retain static $a_i$ across all intra-AMF handovers. A single later MD compromise exposes $100\%$ of historical cell keys ($10000/10000$ across $1000$ ten-cell trips). Third, \DT{} sends four static identifiers $(GUTI_i, ID_j, A_i, R_j)$ to every gNB ($1000/1000$ tracking). It also leaks $128$ bits of $h_5$ and accepts unweighted batch-splitting forgeries ($1000/1000$). Fourth, verbatim Step~4e hashes with $H_4$ whereas Step~5a checks $H_2$, causing $0/1000$ honest completion. Fifth, \texttt{DTHA.pv} deadlocks at five term mismatches ($0/1000$ reachability), making all five ProVerif queries vacuously true. We construct pairing-free \SFDT{} with puncturable blinded $4$-DH prekeys, $2.10\,\mu\mathrm{s}$ air attachment and $28$ Lean~4.31.0 theorems.
+Proactive handover authentication in dense 5G networks delegates pre-attachment signaling to cloud digital twins (DTs) to reduce air-interface delay. Li et al.\ proposed \DT{} with an open-source ProVerif script (\texttt{DTHA.pv}) for intra-domain and inter-domain handovers. In this preliminary note, we examine the \DT{} specification, security proofs and \texttt{DTHA.pv} model. Two findings are confirmed against the primary sources. First, Section~III-B permits compromise of DT long-term secrets $(sk_j, k_{ij})$, yet Equation~(1)'s delegation $\delta_j$ omits the mobile device (MD) commitment $A_i = a_i \cdot pk_i$. Because MD notification checks rely solely on $k_{ij}$, an active compromised DT can substitute $\tilde{A}_i = \tilde{a} P$ and $\tilde{C}_{g2} = \tilde{c} P$ ($1000/1000$ in our local \texttt{secp256k1} C11 simulation of typo-repaired \DT{}$^\ast$). Second, official \texttt{DTHA.pv} blocks before reaching any target event or secret output across all traces. Its five reported ProVerif queries therefore hold vacuously. Four narrower observations are also documented. Intra-AMF reuse of $a_i$ preserves long-term-key forward secrecy under $(sk_i, sk_g)$ alone ($0/10000$), while leaking resident domain state $(sk_i, a_i, GUTI_i)$ exposes prior same-domain keys ($10000/10000$). Step~1d repeats identifiers on the wired DT--gNB API while wireless fields remain fresh ($0/1000$ air collisions). Step~2c allows unweighted batch-signature malleability, and Steps~3c--5a contain minor width and notation slips. We evaluate a candidate pairing-free intra-AMF repair (\SFDT{}) in our local C11 benchmark ($0.84\,\mathrm{ms}$ full handover, $1.91\,\mu\mathrm{s}$ $288$-bit air attachment) alongside $28$ Lean~4.31.0 algebraic lemmas.
 \end{abstract}
 
 \begin{IEEEkeywords}
-5G handover authentication, cryptanalysis, digital twin, extended Canetti--Krawczyk security, formal verification, puncturable forward secrecy.
+5G handover authentication, digital twin, key agreement, protocol analysis, ProVerif, puncturable prekeys.
 \end{IEEEkeywords}
 
 \section{Introduction}
@@ -65,151 +64,171 @@ Proactive handover authentication in ultra-dense 5G and 6G networks offloads pre
   box/.style={draw=figNavy, rounded corners=3pt, thick, align=center, minimum height=0.96cm, inner sep=4.2pt},
   arr/.style={-{Stealth[length=2.2mm]}, thick}
 ]
-\node[font=\footnotesize\bfseries, text=figAmber] at (-4.68, 2.50) {(a) Five Protocol \& ProVerif Collapses in \DT{}};
+\node[font=\footnotesize\bfseries, text=figAmber] at (-4.68, 2.50) {(a) Confirmed Findings \& Narrower Gaps in \DT{}};
 
-\node[box, fill=fillAmber, text width=4.38cm] (fspec) at (-6.95, 1.36) {Unbound $A_i$ in AMF Delegation $\delta_j$\\Domain-Static $a_i$ Retained Across All Cells};
-\node[box, fill=fillAmber, text width=4.38cm] (fpat) at (-2.05, 1.36) {Static $(GUTI_i, ID_j, A_i, R_j)$ \& Unweighted Batch\\$H_4 \ne H_2$ Step~5a \& $5$ Deadlocks in \texttt{DTHA.pv}};
+\node[box, fill=fillAmber, text width=4.38cm] (fspec) at (-6.95, 1.36) {Confirmed (\texttt{ATK-1}, \texttt{ATK-5})\\Unbound $A_i$ in Eq.~(1) \& \texttt{DTHA.pv} Blocks};
+\node[box, fill=fillAmber, text width=4.38cm] (fpat) at (-2.05, 1.36) {Narrower Gaps (\texttt{ATK-2}, \texttt{3}, \texttt{4})\\Domain $a_i$, Wired IDs \& Unweighted Batch};
 
-\node[box, fill=fillAmber, text width=4.38cm] (fbrkl) at (-6.95, -0.72) {$1000/1000$ Compromised-DT Dual-Sided MitM\\$1000/1000$ Direct Wireless MD Impersonation\\$10000/10000$ Past Handover Keys Broken (No PFS)};
-\node[box, fill=fillAmber, text width=4.38cm] (fbrkr) at (-2.05, -0.72) {$1000/1000$ Cross-gNB Tracking \& Batch Forgery\\$0/1000$ Verbatim Honest Handover Completion\\$0/1000$ \texttt{termV}/\texttt{termgNB} Reachability (Vacuous)};
+\node[box, fill=fillAmber, text width=4.38cm] (fbrkl) at (-6.95, -0.72) {Active $\mathsf{Corrupt}(DT)$ Key Substitution\\($1000/1000$ on Local C11 \DT{}$^\ast$)\\Unreachable Events in \texttt{DTHA.pv} (Vacuous)};
+\node[box, fill=fillAmber, text width=4.38cm] (fbrkr) at (-2.05, -0.72) {LTK-Only PFS Holds ($0/10000$), Domain State\\Exposes Prior Keys ($10000/10000$), Wired Link\\($0/1000$ Air), Step~4e/5a $H_4/H_2$ Slip};
 
-\draw[arr, figAmber] (fspec.south) -- node[midway, left=2pt, font=\scriptsize] {ATK-1, 2} (fbrkl.north);
-\draw[arr, figAmber] (fpat.south) -- node[midway, right=2pt, font=\scriptsize] {ATK-3, 4, 5} (fbrkr.north);
+\draw[arr, figAmber] (fspec.south) -- node[midway, left=2pt, font=\scriptsize] {ATK-1, 5} (fbrkl.north);
+\draw[arr, figAmber] (fpat.south) -- node[midway, right=2pt, font=\scriptsize] {ATK-2, 3, 4} (fbrkr.north);
 
-\node[font=\footnotesize\bfseries, text=figBlue] at (5.15, 2.50) {(b) Pairing-Free Puncturable 4-DH Repair in \SFDT{}};
+\node[font=\footnotesize\bfseries, text=figBlue] at (5.15, 2.50) {(b) Candidate Pairing-Free Intra-AMF Repair (\SFDT{})};
 
-\node[box, fill=fillBlue, text width=4.38cm] (pblind) at (2.60, 1.36) {AMF Schnorr Lock on $(\mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m})$\\Blinded 4-DH $(K_1, K_2, K_3, K_4)$ \& Zero Pairings};
-\node[box, fill=fillBlue, text width=4.38cm] (pmask) at (7.50, 1.36) {Immediate Per-Cell Prekey Puncturing $(a_{i,m}, e_{i,m}){\leftarrow}0$\\$128$-Bit Batch Weights $\eta_\ell$ \& $288$-Bit Air ACK};
+\node[box, fill=fillBlue, text width=4.38cm] (pblind) at (2.60, 1.36) {AMF Schnorr Binding on $(\mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m})$\\Blinded 4-DH $(K_1, K_2, K_3, K_4)$ ($0$ Pairings)};
+\node[box, fill=fillBlue, text width=4.38cm] (pmask) at (7.50, 1.36) {Per-Handover Slot Zeroization $(a_{i,m}, e_{i,m}){\leftarrow}0$\\$128$-Bit Batch Weights $\eta_\ell$ \& $288$-Bit Air ACK};
 
-\node[box, fill=fillTeal, text width=9.25cm] (pout) at (5.05, -0.72) {$1000/1000$ Honest Handover, $0/1000$ DT MitM, $0/10000$ Past PFS Leaks, $\mathsf{Adv}^{\mathrm{Unlink}}{=}0.022$\\$0$ Bilinear Pairings ($0.32\,\mathrm{ms}$/HO Del.), $0.89\,\mathrm{ms}$ Full 4-DH HO, $2.10\,\mu\mathrm{s}$ Air Attach, $28$ Lean~4 Proofs};
+\node[box, fill=fillTeal, text width=9.25cm] (pout) at (5.05, -0.72) {Local C11 \texttt{secp256k1} Simulation ($0/1000$ DT Substitution, $0/10000$ Post-Puncture Exposure)\\$0.26\,\mathrm{ms}$/HO Batch-16 Delegation, $0.84\,\mathrm{ms}$ Full 4-DH HO, $1.91\,\mu\mathrm{s}$ Air ACK, $28$ Lean~4 Algebraic Lemmas};
 
 \draw[arr, figBlue] (pblind.south) -- ($(pout.north)+(-2.45,0)$);
 \draw[arr, figBlue] (pmask.south) -- ($(pout.north)+(2.45,0)$);
 \draw[dashed, thick, gray!70] (0.28, -1.52) -- (0.28, 2.74);
 \end{tikzpicture}}
-\caption{Comparison between (a) the five protocol, batch-verification and ProVerif vacuity failures in \DT{}~\cite{li2025dtha,li2025dtharepo} and (b) our pairing-free puncturable blinded $4$-DH framework \SFDT{}.}
+\caption{Summary of (a) confirmed vulnerabilities and narrower specification or proof observations in \DT{}~\cite{li2025dtha,li2025dtharepo} and (b) our candidate pairing-free intra-AMF design \SFDT{} evaluated in a local \texttt{secp256k1} C11 simulation.}
 \label{fig:arch}
 \end{figure*}
 
-Millimeter-wave and terahertz small cells in 5G and 6G trigger frequent handovers every few seconds for connected vehicles~\cite{3gpp33501,cao2019cppha}. Reactive device-initiated 5G-AKA handovers incur multi-round core-network signaling during cell boundary crossings~\cite{zhang2019robust,lai2022novel}. Digital-twin (DT) architectures deploy a cloud virtual agent to pre-authenticate upcoming base stations (gNBs) along predicted trajectories~\cite{li2021seccdv,li2025dtha}. Because cloud servers face compromise threats, the twin must assist key setup without learning or hijacking user-plane keys.
+High-frequency small cells in 5G and beyond trigger frequent handovers for moving vehicles and user equipment~\cite{3gpp33501,cao2019cppha}. Standard reactive handovers add core-network round trips during cell crossings~\cite{zhang2019robust,lai2022novel}. Digital-twin (DT) architectures run a virtual agent on operator servers to pre-negotiate handover parameters with predicted target base stations (gNBs)~\cite{li2021seccdv,li2025dtha}.
 
-Li et al.~\cite{li2025dtha} recently proposed \DT{} together with an open-source ProVerif script~\cite{li2025dtharepo}. In \DT{}, mobile device $MD_i$ sends $A_i = a_i \cdot pk_i$ and a pairing token to $DT_j$, which obtains delegation $\delta_j$ from $AMF_1$. Before $MD_i$ reaches target $gNB_2$, $DT_j$ forwards $(GUTI_i, ID_j, \lambda_j, A_i, B_j, R_j, TS_1)$ so $MD_i$ later sends one $288$-bit wireless acknowledgment. The authors claim eCK security~\cite{lamacchia2007stronger}, PFS, cross-cell unlinkability, batch verification and automated ProVerif safety.
+Li et al.~\cite{li2025dtha} proposed \DT{} together with an open-source ProVerif script~\cite{li2025dtharepo}. Mobile device $MD_i$ sends commitment $A_i = a_i \cdot pk_i$ and a pairing token to $DT_j$, which obtains delegation $\delta_j$ from $AMF_1$. Before $MD_i$ reaches target $gNB_2$, $DT_j$ exchanges parameters with $gNB_2$ over a wired API and notifies $MD_i$ wirelessly. Upon entering the cell, $MD_i$ sends one $288$-bit wireless acknowledgment. Li et al.\ analyze \DT{} via BAN logic, a Real-or-Random (RoR) reduction (Theorem~1) and ProVerif. In Section~VI-F, they also candidly discuss DT server denial-of-service (DoS), side-channel and interface risks, recommending periodic $k_{ij}$ rotation and server hardening.
 
-We audit every protocol equation, RoR game step and ProVerif line in \DT{}~\cite{li2025dtha,li2025dtharepo} and uncover five complete breaks (Fig.~\ref{fig:arch}). First, $AMF_1$'s delegation $\delta_j$ never binds $A_i$ or $pk_i$. A compromised $DT_j$ (explicitly permitted in Section~III-B) substitutes $\tilde{A}_i = \tilde{a} P$ to impersonate $MD_i$ ($1000/1000$) and $\tilde{C}_{g2} = \tilde{c} P$ to decrypt both endpoints ($1000/1000$). Second, $MD_i$ generates $a_i$ once per domain so $DT_j$ can run proactive handovers offline. Future $MD_i$ compromise recovers $100\%$ of historical gNB keys from passive wireless captures ($10000/10000$). Third, Step~1d exposes static $(GUTI_i, ID_j, A_i, R_j)$ across all cells ($1000/1000$ tracking). Meanwhile, Step~3c leaks $128$ bits of $h_5$ and Step~2c accepts unweighted batch forgeries ($1000/1000$). Fourth, verbatim Step~4e computes $H_4$ while Step~5a checks $H_2$ ($0/1000$ honest completion). Fifth, \texttt{DTHA.pv} contains five term mismatches that deadlock every honest run ($0/1000$ reachability), making all five ProVerif queries vacuously true.
+In this preliminary study, we review \DT{}'s protocol equations, RoR reduction and \texttt{DTHA.pv} model (Fig.~\ref{fig:arch}). Two findings are confirmed against the primary sources. First, Section~III-B of~\cite{li2025dtha} allows compromise of $DT_j$'s long-term secrets, yet Theorem~1 omits $\mathsf{Corrupt}(DT_j)$ and BAN logic assumes $DT_j$ jurisdiction. Because Equation~(1)'s $\delta_j$ omits $A_i$ and $MD_i$ checks $C_{g2}$ only under $k_{ij}$, an active compromised $DT_j$ can substitute $\tilde{A}_i$ and $\tilde{C}_{g2}$ (\texttt{ATK-1}). Second, every process in official \texttt{DTHA.pv}~\cite{li2025dtharepo} blocks before emitting any queried event or secret ciphertext. All five ProVerif queries in Fig.~5(b) of~\cite{li2025dtha} therefore hold vacuously (\texttt{ATK-5}).
 
-We design pairing-free \SFDT{} over \texttt{secp256k1} to fix all five failures while retaining single-packet $288$-bit wireless attachment. Our contributions are three-fold.
+Four narrower proof and specification observations are also recorded with calibrated scope.
 \begin{enumerate}
-\item \emph{Five-Layer Falsification of \DT{}.} We prove and demonstrate compromised-twin dual MitM, trajectory-wide PFS collapse, cross-cell tracking, unweighted batch forgery, verbatim $H_4 \ne H_2$ failure and ProVerif vacuity.
-\item \emph{Puncturable Blinded 4-DH Repair (\SFDT{}).} We combine pairing-free AMF Schnorr batch tickets, blinded four-quadrant eCK $4$-DH, per-cell prekey puncturing~\cite{green2015forward} and $128$-bit batch weights~\cite{bellare1998fast}.
-\item \emph{256-Bit C11 Benchmarks and Lean~4.31.0 Proofs.} We release standalone \texttt{secp256k1} C11 benchmarks ($10000$ trajectory handovers) and twenty-eight zero-\texttt{sorry} Lean~4.31.0 theorems.
+\item \emph{Intra-AMF $a_i$ Reuse (\texttt{ATK-2}).} Section~V-D5 assumes per-session $a_i$, whereas Section~IV-C3 Step~1a reuses one $a_i$ across intra-AMF trips. Standard forward secrecy under pure long-term key leak $(sk_i, sk_g)$ holds via $gNB$'s fresh $c_g$, whereas leaking active MD domain state $(sk_i, a_i, GUTI_i)$ exposes prior same-domain keys.
+\item \emph{Wired API Linkability (\texttt{ATK-3a}).} Step~1d repeats $(GUTI_i, ID_j, A_i, R_j)$ across target gNBs on the wired API, whereas wireless Steps~3d and 4e refresh all per-session fields within Section~III-C's wireless unlinkability scope.
+\item \emph{Unweighted Batch Check (\texttt{ATK-3b}).} Step~2c omits small-exponent weights~\cite{bellare1998fast}, permitting $\lambda_j \pm \Delta$ signature-scalar malleability across valid headers without enabling unprivileged $\tilde{A}_i$ injection.
+\item \emph{Width and Notation Slips (\texttt{ATK-3c}, \texttt{ATK-4}).} Step~3c XORs $256$-bit $H_5 \in \mathbb{Z}_q^\ast$ with $128$-bit $MAC_3$ without leaking secret keys. Steps~4b, 4e and 5a contain manuscript notation slips ($x_i$ for $sk_i$ and $H_4$ vs.\ $H_2$) absent in \texttt{DTHA.pv}.
 \end{enumerate}
 
-\section{Review of \DT{}}
+To explore closing these gaps for intra-AMF handovers, we outline a candidate pairing-free protocol (\SFDT{}) using Schnorr-locked blinded $4$-DH prekeys, immediate slot zeroization~\cite{green2015forward} and $128$-bit batch weights. We evaluate typo-repaired \DT{}$^\ast$ and \SFDT{} in a local C11 simulation over $256$-bit \texttt{secp256k1} alongside $28$ Lean~4.31.0~\cite{moura2021lean4} algebraic lemmas.
+
+\section{Overview of \DT{}}
 \label{sec:review}
 
-Let $\mathbb{G} = \langle P \rangle$ be a prime-order-$q$ curve group with pairing $e : \mathbb{G} \times \mathbb{G} \to \mathbb{G}_T$. Setup fixes $H_0, H_5 : \{0,1\}^\ast \to \mathbb{Z}_q^\ast$ and $128$-bit hashes $H_1, \dots, H_4 : \{0,1\}^\ast \to \{0,1\}^{128}$~\cite{li2025dtha}.
+Let $G = \langle P \rangle$ be an additive prime-order-$q$ curve group with bilinear pairing $e : G \times G \to G_T$. Section~IV-C1 of~\cite{li2025dtha} defines $H_0, H_5$ into $\mathbb{Z}_q^\ast$ and $H_1, H_2, H_3, H_4$ into $\{0,1\}^l$, with $l = 128$ bits and $256$-bit group elements in Section~VI-D.
 \begin{itemize}
-\item \emph{Setup and Access Delegation} (Sections~IV-C1--C3~\cite{li2025dtha}). AUSF holds $pk_{\mathrm{pub}} = s P$ and issues partial key $(x_{a1}, Y_{a1})$ to $AMF_1$ ($bpk_{a1} = Y_{a1} + H_0(ID_{a1}, pk_{a1}) pk_{\mathrm{pub}}$), while $AMF_1$, $gNB_2$, $MD_i$ and $DT_j$ hold $pk_{a1} = sk_{a1} P$, $pk_{g2} = sk_{g2} P$, $pk_i = sk_i P$ and $pk_j = sk_j P$. $MD_i$ samples domain scalar $a_i \in \mathbb{Z}_q^\ast$, sets $A_i = a_i pk_i$, $t_i = H_5(k_{SEAF_i} \oplus N_i)$ and pairing token $u_i = e(sk_i t_i pk_j, P)$, and sends $(A_i, u_i, GUTI_i, N_i)$ encrypted under $k_{ij}$ to $DT_j$. After checking $u_i = e(t_i pk_j, pk_i)$, $AMF_1$ samples $R_j = r_j P$ and returns $\delta_j = sk_{a1} + x_{a1} h_1 + r_j h_2 \bmod q$ with $h_1 = H_0(GUTI_i, R_j)$ and $h_2 = H_0(ID_j, pk_j)$.
-\item \emph{Intra-AMF Handover} (Section~IV-C4~\cite{li2025dtha}). $DT_j$ samples $B_j = b_j P$, sets $h_3 = H_0(A_i, TS_1)$, $Z_j = (sk_j + b_j) pk_{g2}$, $h_4 = H_0(Z_j, ID_j)$ and $\lambda_j = \delta_j h_3 + b_j h_4 \bmod q$, and sends $(GUTI_i, ID_j, \lambda_j, A_i, B_j, R_j, TS_1)$ to $gNB_2$. In Step~2c, $gNB_2$ checks $\lambda_j P = h'_3(pk_{a1} + h'_1 bpk_{a1} + h'_2 R_j) + h'_4 B_j$ (or unweighted sum $\sum \lambda_j P$). In Steps~2d--2g, $gNB_2$ samples $c_{g2}$, sets $C_{g2} = c_{g2} sk_{g2} P$, $K_i = sk_{g2} c_{g2} A_i$, $k_{gNB}^\ast = H_2(K_i, GUTI_i, ID_{g2})$, $TID_i = H_4(k_{gNB}^\ast, GUTI_i, ID_{g2})$, $h_5 = H_5(TIK_i^\ast, TID_i, ID_j)$ and $MAC_2 = H_2(sk_{g2} h_5 B_j, C_{g2}, TS_2)$. In Step~3, $DT_j$ checks $MAC_2$, sets $MAC_3 = H_2(k_{ij}, h_5 C_{g2}, ID_{g2}, TS_3)$ and $h_6 = h_5 \oplus MAC_3$, and sends $(C_{g2}, ID_{g2}, h_6, TS_3)$ over the wireless channel. In Step~4e, $MD_i$ sends $(TID_i, MAC_4 = H_4(TIK_i^\ast, TID_i, TS_4), TS_4)$, while Step~5a checks $MAC_4 \stackrel{?}{=} H_2(TIK_i^\ast, TID_i, TS_4)$.
+\item \emph{Setup and Access Delegation} (Sections~IV-C1--C3~\cite{li2025dtha}). AUSF holds master key $s \in \mathbb{Z}_q^\ast$ ($pk_{\mathrm{pub}} = s P$) and issues partial key $(x_{a1}, Y_{a1})$ to $AMF_1$ with $bpk_{a1} = Y_{a1} + H_0(ID_{a1}, pk_{a1}) pk_{\mathrm{pub}}$. Entities $AMF_1$, $gNB_2$, $MD_i$ and $DT_j$ hold key pairs $(sk_{a1}, pk_{a1})$, $(sk_{g2}, pk_{g2})$, $(sk_i, pk_i)$ and $(sk_j, pk_j)$. UDM sends $(ID_j, pk_j)$ to AMFs and gNBs while sending $(SUPI_i, pk_i)$ only to AMFs. $MD_i$ and $DT_j$ share long-term key $k_{ij}$. In Access Delegation Step~1, $MD_i$ picks $a_i \in \mathbb{Z}_q^\ast$, sets $A_i = a_i pk_i$, $t_i = H_5(k_{SEAF_i} \oplus N_i)$ and $u_i = e(sk_i t_i pk_j, P)$, and sends $(A_i, u_i, GUTI_i, N_i)$ under $k_{ij}$ to $DT_j$. $DT_j$ sends $(GUTI_i, ID_j, w_1, z_j, d_j, N_i + 1)$ to $AMF_1$, omitting $A_i$. After checking $u'_i = e(t'_i pk_j, pk_i)$, $AMF_1$ samples $R_j = r_j P$ and computes Equation~(1) as
+\begin{equation}
+\delta_j = sk_{a1} + x_{a1} H_0(GUTI_i, R_j) + r_j H_0(ID_j, pk_j) \bmod q,
+\label{eq:dtha_del}
+\end{equation}
+returning $(R_j, w_2)$ with $w_2 = \delta_j \oplus H_2(r_j pk_j, N_i + 2)$.
+\item \emph{Intra-AMF Handover} (Section~IV-C4~\cite{li2025dtha}). Before $MD_i$ enters $gNB_2$, $DT_j$ picks $B_j = b_j P$, sets $h_3 = H_0(A_i, TS_1)$, $Z_j = (sk_j + b_j) pk_{g2}$, $h_4 = H_0(Z_j, ID_j)$ and $\lambda_j = \delta_j h_3 + b_j h_4 \bmod q$, and sends $(GUTI_i, ID_j, \lambda_j, A_i, B_j, R_j, TS_1)$ over the wired API. In Step~2c, $gNB_2$ verifies $\lambda_j P = h'_3(pk_{a1} + h'_1 bpk_{a1} + h'_2 R_j) + h'_4 B_j$ or unweighted batch sum $\sum_{j=1}^n \lambda_j P$. In Steps~2d--2g, $gNB_2$ picks $c_{g2} \in \mathbb{Z}_q^\ast$ and computes $C_{g2} = c_{g2} sk_{g2} P$, $K_i = sk_{g2} c_{g2} A_i$ and $k_{gNB}^\ast = H_2(K_i, GUTI_i, ID_{g2})$. It derives $TIK_i^\ast = \mathrm{KDF}(k_{gNB}^\ast, \text{``Int''})$, $TID_i = H_4(k_{gNB}^\ast, GUTI_i, ID_{g2})$, $h_5 = H_5(TIK_i^\ast, TID_i, ID_j)$ and $MAC_2 = H_2(sk_{g2} h_5 B_j, C_{g2}, TS_2)$. In Step~3, $DT_j$ checks $MAC_2$, sets $MAC_3 = H_2(k_{ij}, h_5 C_{g2}, ID_{g2}, TS_3)$ and $h_6 = h_5 \oplus MAC_3$, and sends wireless notification $(C_{g2}, ID_{g2}, h_6, TS_3)$. In Step~4e, $MD_i$ sends wireless $(TID_i, MAC_4, TS_4)$ using $H_4(TIK_i^\ast, TID_i, TS_4)$, while Step~5a writes $H_2(TIK_i^\ast, TID_i, TS_4)$.
 \end{itemize}
 
-\section{Cryptanalysis of \DT{}}
+\section{Security and Specification Analysis of \DT{}}
 \label{sec:attacks}
 
-\subsection{ATK-1: Compromised-Twin MitM and MD Impersonation}
+\subsection{Confirmed Finding 1 (ATK-1) on Compromised DT Secrets}
 
-Section~III-B (line~209) allows $\mathcal{A}$ to obtain long-term secrets of $DT_j$. Section~V-D2 (line~943) still claims that $DT_j$ cannot compute $K_i$ without $(a_i, sk_i, c_{g2}, sk_{g2})$. Equation~(1) refutes both claims because $\delta_j$ omits $A_i$ and $pk_i$.
+Section~III-B of~\cite{li2025dtha} adopts the DY, CK and eCK threat models across $MD$, $DT$, $gNB$ and $AMF$. It states explicitly that the adversary can acquire the long-term secrets of the $MD$, $DT$ or $gNB$, or their ephemeral secrets. Section~V-D2 argues that even $DT_j$ cannot compute $K_i$ without $(a_i, sk_i, c_{g2}, sk_{g2})$ when observing $A_i$ and $C_{g2}$. That argument holds for a passive twin because $\mathrm{CDH}(A_i, C_{g2})$ is hard. However, Theorem~1's $\mathsf{Corrupt}$ oracle in Section~V-B covers only $\Pi^m_{MD_i}$ and $\Pi^g_{gNB}$, omitting $\Pi^d_{DT_j}$. BAN logic Assumptions~3 and 5 similarly grant $DT_j$ jurisdiction over $A_i$ and $C_{g2}$.
 
-\begin{proposition}[Dual-Sided Session Hijacking Under $\mathsf{Corrupt}(DT_j)$]
+In \DT{}, $DT_j$'s long-term secrets are $(sk_j, k_{ij})$. From $(sk_j, k_{ij})$ and the delegation messages $(E_1, MAC_1)$ and $(R_j, w_2)$, an adversary decrypts $(A_i, GUTI_i, N_i)$ under $k_{ij}$ and recovers $\delta_j = w_2 \oplus H_2(sk_j R_j, N_i + 2)$ via $sk_j$. Because~\eqref{eq:dtha_del} omits $A_i$ and $pk_i$ and $gNB_2$ lacks $pk_i$, active key substitution succeeds on both sides.
+
+\begin{proposition}[Active Key Substitution Under $\mathsf{Corrupt}(DT_j)$]
 \label{prop:atk1}
-Given $(sk_j, \delta_j, k_{ij})$ from $\mathsf{Corrupt}(DT_j)$ and zero secrets of $MD_i$ or $gNB_2$, adversary $\mathcal{A}$ samples $\tilde{a}, \tilde{c} \leftarrow \mathbb{Z}_q^\ast$ and sets $\tilde{A}_i = \tilde{a} P$ and $\tilde{C}_{g2} = \tilde{c} P$. Submitting $\tilde{A}_i$ with $\tilde{\lambda}_j = \delta_j H_0(\tilde{A}_i, TS_1) + b_j h_4 \bmod q$ passes $gNB_2$ Step~2c with probability $1$, yielding $gNB_2$'s key $K_i^{(gNB)} = \tilde{a} C_{g2} = c_{g2} sk_{g2} \tilde{A}_i$. Forwarding $\tilde{C}_{g2}$ under $k_{ij}$ in Step~3d passes $MD_i$ Step~4d with probability $1$, yielding $MD_i$'s key $K_i^{(MD)} = \tilde{c} A_i = a_i sk_i \tilde{C}_{g2}$.
+Suppose adversary $\mathcal{A}$ holds $DT_j$'s long-term secrets $(sk_j, k_{ij})$ and the delegation transcript without secrets of $MD_i$, $gNB_2$ or $AMF_1$. Let $\mathcal{A}$ sample $\tilde{a}, \tilde{c} \leftarrow \mathbb{Z}_q^\ast$ and set $\tilde{A}_i = \tilde{a} P$ and $\tilde{C}_{g2} = \tilde{c} P$.
+\begin{enumerate}
+\item Submitting $\tilde{A}_i$ with $\tilde{\lambda}_j = \delta_j H_0(\tilde{A}_i, TS_1) + b_j h_4 \bmod q$ satisfies $gNB_2$ Step~2c identically. Adversary $\mathcal{A}$ computes $K_i^{(gNB)} = \tilde{a} C_{g2} = c_{g2} sk_{g2} \tilde{A}_i$ and passes wireless Step~5a as $MD_i$.
+\item On typo-repaired \DT{}$^\ast$, computing $K_i^{(MD)} = \tilde{c} A_i = a_i sk_i \tilde{C}_{g2}$ and authenticating $(\tilde{C}_{g2}, ID_{g2}, \tilde{h}_6, TS_3)$ under $k_{ij}$ satisfies $MD_i$ Step~4d identically.
+\end{enumerate}
 \end{proposition}
 
-Proposition~\ref{prop:atk1} also lets $\mathcal{A}$ send Step~4e directly to $gNB_2$ and impersonate $MD_i$ without $MD_i$ ever entering the cell ($1000/1000$).
+Li et al.\ noted in Section~VI-F that DT servers face unauthorized-access and side-channel risks, recommending periodic $k_{ij}$ updates and server hardening. Proposition~\ref{prop:atk1} shows why server hardening alone leaves an architectural gap under Section~III-B's key-compromise model. Whenever current $(sk_j, k_{ij})$ leaks, earlier $k_{ij}$ rotations cannot block active substitution unless $AMF_1$ signs $MD_i$'s key share and $MD_i$ authenticates $gNB_2$ under $pk_{g2}$.
 
-\subsection{ATK-2: Trajectory-Wide Retroactive PFS Collapse}
+\subsection{Confirmed Finding 2 (ATK-5) on Official \texttt{DTHA.pv}}
 
-Theorem~1 ($Game_3$, line~844) and Section~V-D6 (line~995) claim that $a_i$ is fresh per handover. In reality, Section~IV-C3 (line~384) samples $a_i$ once per domain so $DT_j$ pre-authenticates $gNB_2, \dots, gNB_{M+1}$ offline (line~472). Thus $MD_i$ retains $(sk_i, a_i, GUTI_i)$ across all $M$ handovers. A single later $\mathsf{Corrupt}(MD_i)$ combined with passive wireless recordings of Step~3d $(C_{g,m}, ID_{g,m})$ computes $K_{i,m} = (a_i sk_i) C_{g,m}$ and exposes $100\%$ of past session keys ($10000/10000$).
+Section~V-C and Fig.~5(b) of~\cite{li2025dtha} report that five ProVerif queries evaluate to \texttt{true} on the $162$-line script \texttt{DTHA.pv}~\cite{li2025dtharepo}. Those queries test secrecy of \texttt{Msg\_MD} and \texttt{Msg\_gNB}, two injective correspondences and session-key agreement (labeled \texttt{V}, \texttt{Msg\_V}, \texttt{termV} and \texttt{acceptsV} in \texttt{DTHA.pv}).
 
-\subsection{ATK-3: Trajectory Tracking, \texorpdfstring{$h_5$}{h5} Leak and Batch Forgery}
-
-\DT{} fails three further security claims even after patching honest execution.
+Inspecting lines~1--162 of \texttt{DTHA.pv} shows that no honest or Dolev--Yao attacker trace can reach any queried event or secret output.
 \begin{enumerate}
-\item \emph{Cross-gNB Trajectory Linkability (\texttt{ATK-3a}).} Every Step~1d request sends identical $(GUTI_i, ID_j, A_i, R_j)$ in cleartext across cells ($1000/1000$ trajectory linking, refuting Table~II).
-\item \emph{Unweighted Batch-Splitting Forgery (\texttt{ATK-3b}).} Step~2c (line~453) checks $\sum_{j=1}^n \lambda_j P$ without small-exponent weights~\cite{bellare1998fast}. Any shift $(\lambda_1 + \Delta, \lambda_2 - \Delta)$ ($\Delta \in \mathbb{Z}_q^\ast$) yields two invalid requests that pass batch verification ($1000/1000$).
-\item \emph{Half-Scalar Wireless Leakage (\texttt{ATK-3c}).} Step~3c (line~463) XORs $256$-bit $h_5 \in \mathbb{Z}_q^\ast$ with $128$-bit $MAC_3 \in \{0,1\}^{128}$ (line~1137), leaving $128$ bits of $h_5$ unmasked ($1000/1000$).
+\item \emph{Unconditional \texttt{gNB} block at line~117.} Process \texttt{DT} (lines~90--91) signs \texttt{con1(h3,h4)}, while \texttt{gNB} (lines~116--117) requires \texttt{con1(con1(xh1,xh2),\allowbreak con1(xh3,xh4))} with \texttt{xh2 = H0(pk\_j,xID\_j)}. Although \texttt{checksign1} (line~40) ignores verification keys \texttt{x1, x2}, \texttt{pk\_j} (line~148) is never sent on \texttt{public\_\allowbreak wireless\_\allowbreak channel}. Neither honest \texttt{DT} nor the attacker can form \texttt{xh2}, leaving \texttt{acceptsgNB} (line~127), \texttt{termgNB} (line~134) and \texttt{enc(k\_g,\allowbreak Msg\_gNB)} (line~135) unreachable.
+\item \emph{Missing DH equations and wrong public key.} Line~145 sets \texttt{A = point\_mul(pk\_a,a)} using \texttt{pk\_a} instead of \texttt{pk\_i}, and \texttt{point\_mul}/\texttt{mul} (lines~9, 11) carry no Diffie--Hellman equational theory.
+\item \emph{Unconditional \texttt{DT} and \texttt{V} blocks.} Line~129 outputs a $4$-tuple omitting \texttt{TS\_2} while \texttt{DT} line~94 expects a $5$-tuple. Line~97 multiplies \texttt{xC\_g} instead of \texttt{pk\_g} by secret \texttt{b}, blocking line~98. In \texttt{V}, secret \texttt{k} (line~146) never leaks, \texttt{DT} line~101 uses \texttt{con2} against \texttt{V}'s \texttt{con5}/\texttt{con6} (lines~69--70) and \texttt{gNB} line~123 uses \texttt{H7} against \texttt{V}'s \texttt{H1} (line~66). Line~67 calls \texttt{oplus(h\_5,xh\_6)} without a second-argument inverse rule (line~29), and \texttt{termV} (line~72) carries a $3$-tuple against \texttt{acceptsgNB}'s $7$-tuple (line~127). Thus \texttt{termV}, \texttt{acceptsV} and \texttt{enc(k\_g,Msg\_V)} (line~78) are unreachable, making all five queries hold vacuously~\cite{blanchet2021proverif}.
 \end{enumerate}
 
-\subsection{ATK-4 and ATK-5: Verbatim and ProVerif Collapse}
+\subsection{Narrower Proof and Specification Observations}
 
-Step~4e (line~470) sets $MAC_4 = H_4(TIK_i^\ast, TID_i, TS_4)$, whereas Step~5a (line~474) checks $H_2(TIK_i^\ast, TID_i, TS_4)$. Step~4b (line~467) also cites undefined $x_i$ instead of $sk_i$. Because $H_2 \ne H_4$ (line~326), $100\%$ of honest handovers fail ($0/1000$) and fall back to 5G-AKA.
+Four narrower observations require strict scope boundaries.
+\begin{enumerate}
+\item \emph{Intra-AMF $a_i$ Reuse vs.\ Long-Term-Key PFS (\texttt{ATK-2}).} Section~V-D5 states that $a_i$ and $c_{g2}$ are fresh per session, whereas Section~IV-C3 Step~1a picks one $a_i$ for multiple trips within an AMF domain. Under standard long-term-key-only corruption leaking $(sk_i, sk_{gm})$ without $a_i$ (Section~III-C and Theorem~1 $Game_3$), historical keys remain protected by $gNB_m$'s fresh $c_{gm}$ via $\mathrm{CDH}(a_i P, c_{gm} P)$. Exposure arises specifically if $MD_i$'s resident domain state $(sk_i, a_i, GUTI_i)$ leaks while $MD_i$ remains in the domain, or under CK/eCK cross-session $\mathsf{Reveal}$ of a later same-domain session's $a_i$ plus $\mathsf{Corrupt}(MD_i)$. That combination recovers $K_{i,r} = (a_i sk_i) C_{g,r}$ for earlier same-domain cells $r$.
+\item \emph{Wired API vs.\ Wireless Unlinkability (\texttt{ATK-3a}).} Step~1d sends static $(GUTI_i, ID_j, A_i, R_j)$ across target gNBs, enabling intra-domain linking across curious/compromised gNBs or wired API observers (and on \texttt{public\_wireless\_channel} in \texttt{DTHA.pv} line~92). However, Section~III-C and Section~V-D3 explicitly scope unlinkability to wireless eavesdropping. Wireless Steps~3d and 4e omit those four fields and refresh $(C_{g2}, h_6, TID_i, MAC_4)$ via $c_{g2}$ per handover.
+\item \emph{Unweighted Batch Soundness (\texttt{ATK-3b}).} Step~2c's batch check $\sum_{j=1}^n \lambda_j P$ omits small-exponent weights~\cite{bellare1998fast}. Perturbing two valid scalars to $(\lambda_1 + \Delta, \lambda_2 - \Delta) \bmod q$ ($\Delta \neq 0$) makes both individual signatures invalid while still passing the batch sum. Because $h'_{3j} = H_0(A'_{ij}, TS'_{1j})$ multiplies $pk_{a1}$, $n = 2$ cancellation cannot inject an unauthorized $\tilde{A}_i$ without $\delta_j$ or $sk_{a1}$, so its impact is limited to batch soundness and audit non-malleability.
+\item \emph{Bit-Width and Notation Slips (\texttt{ATK-3c}, \texttt{ATK-4}).} Section~IV-C1 types $H_5 \to \mathbb{Z}_q^\ast$ ($256$ bits) and $H_2 \to \{0,1\}^{128}$, creating a width mismatch in $h_6 = h_5 \oplus MAC_3$ (whereas Section~VI-D's $544$-bit Step~3d budget assumes $128$-bit $h_6$). Because $h_5$ is a one-way hash already sent in cleartext in Step~2g, no secret key leaks. Step~4b also writes $x_i$ for $sk_i$, and Step~4e writes $H_4$ while Step~5a writes $H_2$ for $MAC_4$ (whereas \texttt{DTHA.pv} lines~60, 75 and 133 use \texttt{sk\_i} and consistent \texttt{H6}).
+\end{enumerate}
 
-Auditing all $162$ lines of \texttt{DTHA.pv}~\cite{li2025dtharepo} reveals why ProVerif reported \texttt{true} in Fig.~5(b). First, line~40 defines \texttt{checksign1(sign1(x,y,z1),x1,x2) = x}, ignoring verification keys \texttt{x1, x2}. Line~91 then signs \texttt{con1(h3,h4)} against line~116's nested \texttt{con1(con1(xh1,xh2),con1(xh3,xh4))} (deadlock~1). Second, line~145 sets \texttt{A = point\_mul(pk\_a,a)} using $AMF_1$'s key $pk_a$ instead of $pk_i$, with zero Diffie--Hellman equational theory (deadlock~2). Third, line~97 multiplies \texttt{xC\_g} instead of \texttt{pk\_g} (deadlock~3). Fourth, line~123 hashes with \texttt{H7} while line~66 hashes with \texttt{H1} and line~67 calls \texttt{oplus} instead of \texttt{doplus} (deadlocks~4--5). Fifth, line~72 emits \texttt{termV} with a $3$-tuple while line~127 emits \texttt{acceptsgNB} with a $7$-tuple, which can never unify in line~51. Every honest trace deadlocks ($0/1000$ reachability), making all five queries hold vacuously~\cite{blanchet2021proverif}.
-
-\section{Repaired Framework: \SFDT{}}
+\section{Candidate Intra-AMF Repair (\SFDT{})}
 \label{sec:repair}
 
 \begin{figure*}[!t]
 \centering
-\includegraphics[width=0.95\textwidth]{figures/fig_dtha_evaluation.pdf}
-\caption{Empirical C11 evaluation across $1000$ trials ($10000$ ten-cell trajectory handovers) over $256$-bit \texttt{secp256k1} with SHA-256 and HMAC-SHA256 on AMD Ryzen TR 7960X comparing \DT{}~\cite{li2025dtha,li2025dtharepo} against \SFDT{}.}
+\includegraphics[width=0.96\textwidth]{fig_dtha_evaluation.pdf}
+\caption{Local C11 simulation results ($1000$ independent trials and $10000$ ten-cell intra-AMF handovers) over non-pairing $256$-bit \texttt{secp256k1} comparing typo-repaired \DT{}$^\ast$ and candidate \SFDT{} on an x86-64 workstation.}
 \label{fig:eval}
 \end{figure*}
 
-\subsection{Pairing-Free Puncturable Blinded 4-DH Specification}
-
-\SFDT{} drops bilinear pairings and AUSF key escrow ($0$ pairings vs.\ $2$ in \DT{}). It runs over prime-order \texttt{secp256k1} $\mathbb{G} = \langle P \rangle$ ($\mathbb{G}^\ast = \mathbb{G} \setminus \{\mathcal{O}\}$).
+We outline a candidate intra-AMF construction, \SFDT{}, over a prime-order curve group $\mathbb{G} = \langle P \rangle$ ($\mathbb{G}^\ast = \mathbb{G} \setminus \{\mathcal{O}\}$). \SFDT{} removes bilinear pairings from delegation while keeping $288$-bit online wireless attachment.
 \begin{itemize}
-\item \emph{Batch Prekey Delegation} ($B$ one-time slots, $B = 16$): $MD_i$ samples $(a_{i,m}, e_{i,m}) \leftarrow (\mathbb{Z}_q^\ast)^2$, stores pool $\mathcal{P}_{MD}[m] = (a_{i,m}, e_{i,m})$, sets blinded long-term key $A_{i,m} = a_{i,m} pk_i$ and ephemeral key $E_{i,m} = e_{i,m} P$, and authenticates $\{(A_{i,m}, E_{i,m})\}_{m=1}^B$ directly to $AMF_1$ via Schnorr signature under $sk_i$ and $\mathrm{HMAC}_{k_{SEAF_i}}$. $DT_j$ supplies one-time twin keys $D_{j,m} = d_{j,m} P$. $AMF_1$ issues $B$ unlinkable tickets $\mathsf{Tkt}_m = (\mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m = r_m P, \delta_m)$ where $\mathsf{PID}_m \in \{0,1\}^{128}$ is an encrypted one-time pseudonym and $\delta_m = sk_{a1} + r_m H_{\mathrm{del}}(ID_{a1}, \mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m) \bmod q$.
-\item \emph{Proactive Handover and Randomized Batch Check}: Before $MD_i$ enters $gNB_m$, $DT_j$ samples $B_m = b_m P$, sets $h_{3,m} = H_{\mathrm{req}}(ID_{gm}, \mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m, B_m, TS_1)$ and $\lambda_m = \delta_m + (d_{j,m} + b_m) h_{3,m} \bmod q$, and sends $(\mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m, B_m, \lambda_m, TS_1)$. Target $gNB_m$ verifies $A_{i,m}, E_{i,m}, D_{j,m}, R_m, B_m \in \mathbb{G}^\ast$ and $\sum_{\ell=1}^n \eta_\ell \lambda_\ell P = (\sum \eta_\ell) pk_{a1} + \sum (\eta_\ell h_{1,\ell}) R_\ell + \sum (\eta_\ell h_{3,\ell})(D_{j,\ell} + B_\ell)$ for random $128$-bit weights $\eta_\ell \leftarrow \{1,\dots,2^{128}-1\}$.
-\item \emph{4-DH Key Agreement, Puncturing and $288$-Bit Attachment}: $gNB_m$ samples $c_{gm} \leftarrow \mathbb{Z}_q^\ast$, sets $C_{gm} = c_{gm} P$, computes four DH components $(K_1, K_2, K_3, K_4) = (c_{gm} E_{i,m}, sk_{gm} E_{i,m}, c_{gm} A_{i,m}, sk_{gm} A_{i,m})$, derives $(k_{gNB,m}^\ast, TIK_m^\ast, TID_m) = \mathrm{HKDF}(K_1 \parallel K_2 \parallel K_3 \parallel K_4, \mathsf{PID}_m \parallel ID_{gm} \parallel A_{i,m} \parallel E_{i,m} \parallel C_{gm})$, zeroizes $c_{gm} \leftarrow 0$ and returns $(ID_{gm}, C_{gm}, \mathsf{TAG}_{g,m}, TS_2)$ with $256$-bit $\mathsf{TAG}_{g,m} = \mathrm{HMAC}_{TIK_m^\ast}(m, ID_{gm}, C_{gm}, TS_2)$. $MD_i$ computes $(K_1, K_2, K_3, K_4) = (e_{i,m} C_{gm}, e_{i,m} pk_{gm}, a_{i,m} sk_i C_{gm}, a_{i,m} sk_i pk_{gm})$, verifies $\mathsf{TAG}_{g,m}$ directly, \emph{immediately punctures} $\mathcal{P}_{MD}[m] \leftarrow (0, 0)$ and upon cell entry sends $288$-bit $(TID_m, MAC_4, TS_4)$ where $MAC_4 = \mathrm{HMAC}^{128}_{TIK_m^\ast}(TID_m, TS_4)$.
+\item \emph{Batch Prekey Delegation} ($B = 16$ one-time slots). $MD_i$ samples $(a_{i,m}, e_{i,m}) \leftarrow (\mathbb{Z}_q^\ast)^2$, stores $\mathcal{P}_{MD}[m] = (a_{i,m}, e_{i,m})$ and sets $A_{i,m} = a_{i,m} pk_i$ and $E_{i,m} = e_{i,m} P$. $MD_i$ authenticates $\{(A_{i,m}, E_{i,m})\}_{m=1}^B$ to $AMF_1$ via a Schnorr signature under $sk_i$ and $\mathrm{HMAC}_{k_{SEAF_i}}$. $DT_j$ supplies one-time shares $D_{j,m} = d_{j,m} P$. $AMF_1$ issues $B$ tickets $\mathsf{Tkt}_m = (\mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m = r_m P, \delta_m)$ with one-time $128$-bit pseudonym $\mathsf{PID}_m$ and $\delta_m = sk_{a1} + r_m H_{\mathrm{del}}(ID_{a1}, \mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m) \bmod q$.
+\item \emph{Proactive Request and Weighted Batch Check}. For target $gNB_m$, $DT_j$ samples $B_m = b_m P$, sets $h_{3,m} = H_{\mathrm{req}}(ID_{gm},\allowbreak \mathsf{PID}_m,\allowbreak A_{i,m},\allowbreak E_{i,m},\allowbreak D_{j,m},\allowbreak R_m,\allowbreak B_m,\allowbreak TS_1)$ and $\lambda_m = \delta_m + (d_{j,m} + b_m) h_{3,m} \bmod q$, and sends $(\mathsf{PID}_m,\allowbreak A_{i,m},\allowbreak E_{i,m},\allowbreak D_{j,m},\allowbreak R_m,\allowbreak B_m,\allowbreak \lambda_m,\allowbreak TS_1)$. Target $gNB_m$ checks non-identity group membership and $\sum_{\ell=1}^n \eta_\ell \lambda_\ell P = (\sum \eta_\ell) pk_{a1} + \sum (\eta_\ell h_{1,\ell}) R_\ell + \sum (\eta_\ell h_{3,\ell})(D_{j,\ell} + B_\ell)$ with random $128$-bit weights $\eta_\ell \leftarrow \{1,\dots,2^{128}-1\}$.
+\item \emph{4-DH Derivation, Zeroization and $288$-Bit Attachment}. $gNB_m$ picks $c_{gm} \leftarrow \mathbb{Z}_q^\ast$, sets $C_{gm} = c_{gm} P$ and computes $(K_1, K_2, K_3, K_4) = (c_{gm} E_{i,m},\allowbreak sk_{gm} E_{i,m},\allowbreak c_{gm} A_{i,m},\allowbreak sk_{gm} A_{i,m})$. It derives $(k_{gNB,m}^\ast,\allowbreak TIK_m^\ast,\allowbreak TID_m)$ via SHA-256 and HMAC over all four points and identifiers, zeroizes $c_{gm} \leftarrow 0$ and returns $(m, ID_{gm}, C_{gm}, \mathsf{TAG}_{g,m}, TS_2)$ with $256$-bit $\mathsf{TAG}_{g,m} = \mathrm{HMAC}_{TIK_m^\ast}(m, ID_{gm}, C_{gm}, TS_2)$. $MD_i$ computes $(e_{i,m} C_{gm},\allowbreak e_{i,m} pk_{gm},\allowbreak a_{i,m} sk_i C_{gm},\allowbreak a_{i,m} sk_i pk_{gm})$, verifies $\mathsf{TAG}_{g,m}$ and immediately zeroizes $\mathcal{P}_{MD}[m] \leftarrow (0, 0)$. At cell entry, $MD_i$ sends $288$-bit $(TID_m, MAC_4, TS_4)$ with $MAC_4 = \mathrm{HMAC}^{128}_{TIK_m^\ast}(TID_m, TS_4)$.
 \end{itemize}
 
-\begin{theorem}[Zero-Trust Twin Safety, Trajectory PFS, Statistical Unlinkability and Four-Quadrant eCK Security]
-\label{thm:main}
-In the ROM under ECDLP and CDH over $\mathbb{G}$, \SFDT{} satisfies four guarantees.
-\begin{enumerate}
-\item \emph{Zero-Trust Twin Isolation.} Because $\delta_m$ locks $(A_{i,m}, E_{i,m})$ under $sk_{a1}$ and $\mathsf{TAG}_{g,m}$ depends on $K_2 = \mathrm{CDH}(E_{i,m}, pk_{gm})$, $\mathsf{Corrupt}(DT_j)$ cannot substitute $\tilde{E}_{i,m}$ or $\tilde{C}_{gm}$ without solving ECDLP or CDH.
-\item \emph{Four-Quadrant eCK and Trajectory-Wide Puncturable PFS.} Across all four leakage quadrants ($(sk_i, sk_{gm})$ via $K_1$, $((a_{i,m}, e_{i,m}), c_{gm})$ via $K_4$, $(sk_i, c_{gm})$ via $K_2$ and $((a_{i,m}, e_{i,m}), sk_{gm})$ via $K_3$), key recovery reduces to CDH~\cite{lamacchia2007stronger,abdalla2005password}. Puncturing $\mathcal{P}_{MD}[m] \leftarrow (0,0)$ preserves $K_1$ secrecy across all completed cells $r \le m$ under future $\mathsf{Corrupt}(MD_i, DT_j, gNB_r)$.
-\item \emph{Statistical Cross-gNB Unlinkability and $2^{-128}$ Batch Soundness.} Per-slot blinding $a_{i,m} \mapsto a_{i,m} pk_i$ is a bijection on $\mathbb{G}^\ast$, making $(\mathsf{PID}_m, A_{i,m}, E_{i,m}, D_{j,m}, R_m, B_m)$ independent across cells ($\Delta_{\mathrm{TV}} = 0$ under PRF $\mathsf{PID}_m$). Random $128$-bit weights detect invalid batch tuples with probability $\ge 1 - 2^{-128}$.
-\end{enumerate}
-\end{theorem}
+\emph{Security Sketch and Trade-offs.} Under ECDLP and CDH in the random-oracle model, $\delta_m$ locks $(A_{i,m}, E_{i,m})$ under $sk_{a1}$ while $\mathsf{TAG}_{g,m}$ requires $K_2 = \mathrm{CDH}(E_{i,m}, pk_{gm})$. An active compromised $DT_j$ therefore cannot substitute $\tilde{E}_{i,m}$ or $\tilde{C}_{gm}$. Combining $(K_1, K_2, K_3, K_4)$ covers the four eCK secret-leakage pairings~\cite{lamacchia2007stronger,abdalla2005password}, while zeroizing $\mathcal{P}_{MD}[m]$ erases completed-slot scalars from $MD_i$ memory. Per-slot blinding $a_{i,m} pk_i$ decorrelates wired headers across gNBs, and $128$-bit weights limit batch-splitting acceptance to $2^{-128}$. As trade-offs, \SFDT{} raises $MD_i$'s pre-handover work from $2$ to $4$ scalar multiplications before cell entry, enlarges the Step~3 tag to $256$ bits and covers only intra-AMF handovers. A compromised $DT_j$ can still exhaust delegated tickets (forcing fallback to 5G-AKA), and unconsumed slots $m' > m$ require refresh if $MD_i$ is compromised mid-batch.
 
-\section{Formal Verification and C11 Evaluation}
+\section{Local C11 Evaluation and Lean~4 Algebraic Checks}
 \label{sec:eval}
 
 \begin{table}[!t]
-\caption{Comparison of \DT{}~\cite{li2025dtha,li2025dtharepo} and \SFDT{} ($1000$ Trials / $10000$ \texttt{secp256k1} Trajectory Handovers on AMD Ryzen TR 7960X)}
+\caption{Local C11 \texttt{secp256k1} Simulation and Analytical Operation Comparison ($1000$ Trials / $10000$ Intra-AMF Handovers)}
 \label{tab:comp}
 \centering
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{@{}lcc@{}}
 \toprule
-Metric / Security Property & \DT{} / \DT{}$^\ast$~\cite{li2025dtha,li2025dtharepo} & \SFDT{} (Ours) \\
+Property / Local C11 Metric & \DT{} / \DT{}$^\ast$~\cite{li2025dtha} & Candidate \SFDT{} \\
 \midrule
-Verbatim Honest Completion & $0 / 1000$ ($H_4 \ne H_2$ Step~5a) & $\mathbf{1000 / 1000}$ ($\mathbf{100.0\%}$) \\
-ATK-1 $\mathsf{Corrupt}(DT)$ Dual MitM & Broken ($1000 / 1000$, $100\%$) & $\mathbf{0 / 1000}$ (AMF-locked 4-DH) \\
-ATK-2 Trajectory PFS ($10000$ HOs) & $10000 / 10000$ past keys leaked & $\mathbf{0 / 10000}$ ($\mathbf{0.0\%}$, punctured) \\
-ATK-3a/b Cross-gNB Track / BatchFg & $1000 / 1000$ / $1000 / 1000$ & $\mathbf{0 / 1000}$ ($\mathsf{Adv}{=}0.022$) / $\mathbf{0 / 1000}$ \\
-ATK-5 ProVerif Honest Reachability & $0 / 1000$ ($5$ deadlocks, vacuous) & $\mathbf{1000 / 1000}$ (non-vacuous) \\
-Bilinear Pairings in Delegation & $2$ pairings ($3.63\,\mathrm{ms}$ in~\cite{li2025dtha}) & $\mathbf{0}$ \textbf{pairings} ($\mathbf{0.32\,\mathrm{ms}}$/HO) \\
-Full Proactive HO / Air Attach & $0.91\,\mathrm{ms}$ / $288\,\mathrm{bits}$ & $\mathbf{0.89\,\mathrm{ms}}$ / $\mathbf{2.10\,\mu\mathrm{s}}$ ($288\,\mathrm{bits}$) \\
+Honest Intra-AMF Completion & $0/1000$ verb., $1000/1000$ \DT{}$^\ast$ & $1000/1000$ \\
+ATK-1 Active $\mathsf{Corrupt}(DT)$ MitM & $1000/1000$ (\DT{}$^\ast$) & $0/1000$ \\
+ATK-2A Pure LTK $(sk_i, sk_g)$ Leak & $0/10000$ (PFS holds) & $0/10000$ \\
+ATK-2B Domain State $(sk_i, a_i, GUTI_i)$ & $10000/10000$ exposed & $0/10000$ (zeroized) \\
+ATK-3a Linkability (Wired / Wireless) & $1000/1000$ / $0/1000$ & $0/1000$ / $0/1000$ \\
+ATK-3b Batch-Split Malleability ($n{=}2$) & $1000/1000$ accepted & $0/1000$ ($128$-bit $\eta_\ell$) \\
+Delegation Pairings (Spec Count) & $2$ pairings / domain & $0$ pairings ($B{=}16$ batch) \\
+Intra-HO EC Scalar Muls (MD/DT/gNB) & $15$ ($2 / 4 / 9$) & $13$ ($4 / 1 / 8$) \\
+Same-Harness C11 Intra-HO / Air ACK & $0.95\,\mathrm{ms}$ / $288\,\mathrm{bits}$ & $0.84\,\mathrm{ms}$ / $1.91\,\mu\mathrm{s}$ ($288\,\mathrm{bits}$) \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
-\textbf{Machine-Checked Lean~4.31.0 Proofs.} We mechanized twenty-eight theorems across five Lean~4.31.0~\cite{moura2021lean4} modules (\texttt{VerifiedSFDTHA}). Module~1 proves \DT{}$^\ast$ agreement, twin impersonation (\texttt{ATK-1a}) and dual MitM (\texttt{ATK-1b}). It also proves \SFDT{} $4$-DH agreement, Schnorr delegation extraction and $K_2$ non-forgeability. Module~2 proves trajectory-wide PFS collapse (\texttt{ATK-2}), slot puncturing isolation and bijective entropy across all four eCK quadrants. Module~3 proves static quadruple tracking (\texttt{ATK-3a}), unweighted batch forgery (\texttt{ATK-3b}) and $128$-bit XOR leakage (\texttt{ATK-3c}). It further proves blinding unlinkability and randomized batch detection. Module~4 proves verbatim Step~5a rejection (\texttt{ATK-4}) and all four ProVerif vacuity mechanisms (\texttt{ATK-5}). Module~5 proves weighted batch completeness, $288$-bit budget preservation, the multi-hop RoR bound and the capstone theorem. Cold checks under \texttt{-DwarningAsError=true} and \texttt{\#print axioms} confirmed zero \texttt{sorryAx}.
+\textbf{Lean~4.31.0 Algebraic Scope.} The companion package \texttt{VerifiedSFDTHA} compiles $28$ zero-\texttt{sorry} theorems across five Lean~4.31.0~\cite{moura2021lean4} modules under \texttt{-DwarningAsError=true} using only standard Lean axioms. These modules do not verify interactive computational reductions or full protocol execution. Instead, they verify finite-field (\texttt{ZMod q}) exponent identities, prime-field bijections, record-zeroization invariants and free-term non-unification lemmas. Module~1 checks commutative DH exponents, unbound-$A_i$ linear acceptance, two-transcript Schnorr extraction and $K_2$ mismatch when $\tilde{c} \neq sk_{gm}$. Module~2 checks exponent recovery when $(a_i, sk_i)$ are both known, array-slot zeroization and multiplication bijections on \texttt{ZMod q}. Module~3 checks static header equality, unweighted sum cancellation $(\lambda_1 + \Delta) + (\lambda_2 - \Delta)$, \texttt{Nat.xor\_zero}, blinding bijectivity and weighted mismatch when $\eta_1 \neq \eta_2$. Module~4 checks boolean inequality when $H_4(x) \neq H_2(x)$, inductive \texttt{con1} depth non-unification, key-ignoring \texttt{checksign1}, list-length inequality ($3 \neq 7$) and vacuous implication ($\neg P \to (P \to Q)$). Module~5 checks weighted sum linearity, $128 + 128 + 32 = 288$ and a real triangle-inequality lemma assuming abstract game-hop bounds. Historical theorem identifiers (\texttt{T1}--\texttt{T28}) are retained for CI compatibility under the narrowed scopes in Section~\ref{sec:attacks}.
 
-\textbf{C11 Evaluation.} We built $256$-bit \texttt{secp256k1}, SHA-256 and HMAC in C11 (\texttt{Clang 22 -O3}) on an x86-64 workstation (Table~\ref{tab:comp}, Fig.~\ref{fig:eval}). Verbatim \DT{} completed $0/1000$ handovers and leaked $128$ bits of $h_5$ ($1000/1000$), while \texttt{DTHA.pv} reached \texttt{termV} in $0/1000$ runs. Even patched \DT{}$^\ast$ suffered $1000/1000$ compromised-DT MitM hijacks, $10000/10000$ retroactive trajectory PFS breaks, $1000/1000$ cross-cell links and $1000/1000$ batch forgeries. \SFDT{} achieved $1000/1000$ trajectory completion with $0/10000$ PFS leaks, $0/1000$ MitM or batch forgeries and $\mathsf{Adv}^{\mathrm{Unlink}} = 0.0220$. It recorded $0.315\,\mathrm{ms}$ pairing-free delegation, $0.892\,\mathrm{ms}$ full $4$-DH handover, $0.134\,\mathrm{ms}$ batch-16 verification and $2.10\,\mu\mathrm{s}$ $288$-bit air attachment.
+\textbf{Local C11 Simulation.} Because Li et al.\ released only \texttt{DTHA.pv} and analytical cost formulas, all empirical numbers in Table~\ref{tab:comp} and Fig.~\ref{fig:eval} come from our local C11 reimplementation (\texttt{Clang 22.1.0 -O3 -std=c11}) over non-pairing $256$-bit \texttt{secp256k1} on an AMD Ryzen Threadripper 7960X workstation. Our code executes all $15$ scalar multiplications of \DT{}'s intra-AMF phase (including Step~2f/3b $MAC_2$), omitting the two bilinear pairings in one-time Access Delegation. Across $1000$ independent trials ($10000$ ten-cell handovers), verbatim Step~4e/5a rejected $1000/1000$ runs due to $H_4 \neq H_2$, while typo-repaired \DT{}$^\ast$ completed $1000/1000$ runs in $0.951\,\mathrm{ms}$ per handover. On \DT{}$^\ast$, pure long-term-key leak $(sk_i, sk_g)$ exposed $0/10000$ past keys and wireless eavesdropping saw $0/1000$ cross-cell field collisions. Active $\mathsf{Corrupt}(DT_j)$ substitution succeeded in $1000/1000$ trials, resident domain-state leak $(sk_i, a_i, GUTI_i)$ exposed $10000/10000$ prior same-domain keys, wired Step~1d matched in $1000/1000$ trials and unweighted $n = 2$ batch splitting passed in $1000/1000$ trials. Candidate \SFDT{} recorded $0$ incidents across those tests. It averaged $4.156\,\mathrm{ms}$ per $16$-slot batch delegation ($0.260\,\mathrm{ms}$ per handover), $0.842\,\mathrm{ms}$ per full $4$-DH handover, $0.184 / 0.131 / 0.125\,\mathrm{ms}$ per gNB check at batch sizes $1 / 8 / 16$ and $1.91\,\mu\mathrm{s}$ for the $288$-bit air ACK.
+
+\section{Revision Note}
+\label{sec:revision}
+
+Relative to our initial December~2026 public draft, an internal second review prompted five corrections for accuracy and fairness to Li et al.~\cite{li2025dtha}.
+\begin{enumerate}
+\item \emph{Narrowed Claims.} \texttt{ATK-2} was narrowed from a general PFS failure to intra-AMF resident-state or cross-session $a_i$ reuse after confirming that long-term-key-only PFS under $(sk_i, sk_g)$ holds ($0/10000$). \texttt{ATK-3a} was narrowed to wired API linkability because wireless Steps~3d and 4e satisfy Section~III-C's wireless unlinkability scope ($0/1000$). \texttt{ATK-3b} was reframed as an unweighted batch-soundness defect rather than unprivileged key injection. \texttt{ATK-3c} and \texttt{ATK-4} were reclassified as bit-width and manuscript notation slips.
+\item \emph{Author Credit and Tone.} Sensational phrasing was removed, the title was neutralized and explicit credit was added for Section~VI-F's discussion of DT server threats and periodic $k_{ij}$ rotation.
+\item \emph{C11 Harness Repairs.} We added missing Step~2f/3b $MAC_2$ checks to \DT{}$^\ast$, separated system keygen from \SFDT{} delegation (adding $MD_i$ Schnorr and HMAC checks) and executed full end-to-end MAC and two-request Step~2c batch checks. We also removed artificial loop counters for static \texttt{DTHA.pv} and bit-width observations, deleted an invalid hash-bit distinguisher and removed a cross-machine pairing latency comparison from Table~\ref{tab:comp}.
+\item \emph{Citation Fixes.} A reference to a commented-out LaTeX line and a subsection slip (Section~V-D5 vs.\ V-D6) were corrected alongside bibliography entries~\cite{lai2022novel,green2015forward}.
+\item \emph{Artifact Scope Labels.} Benchmarks are labeled as local \texttt{secp256k1} C11 simulations, and the $28$ Lean~4.31.0 theorems are stated at their simplified finite-field and free-term algebraic scope.
+\end{enumerate}
 
 \section{Conclusion}
 \label{sec:conclusion}
 
-\DT{}~\cite{li2025dtha,li2025dtharepo} lets a compromised twin hijack both endpoints and exposes all past trajectory keys upon later device compromise. It also links users across cells, fails verbatim verification and relies on a deadlocked ProVerif script. \SFDT{} restores zero-trust twin isolation, puncturable four-quadrant eCK security, statistical cross-cell unlinkability and $2^{-128}$ batch soundness without pairings, backed by twenty-eight Lean~4.31.0 theorems.
+Our review of \DT{}~\cite{li2025dtha,li2025dtharepo} confirms active key substitution by a compromised digital twin under Section~III-B's key-leakage model and unreachable events making official \texttt{DTHA.pv} queries vacuous. It also documents narrower intra-domain $a_i$ reuse, wired-API linkability, unweighted batch-soundness and notation gaps. Candidate \SFDT{} illustrates how pairing-free Schnorr-bound $4$-DH prekeys with immediate slot zeroization and $128$-bit batch weights address these intra-AMF issues in our local \texttt{secp256k1} C11 benchmark while keeping $288$-bit air attachment.
 
-\textbf{Preliminary Work Notice.} This document is an unrefereed preliminary working draft released strictly ``AS IS'' for academic verification. All intellectual property and credit for external schemes remain exclusively with their original authors.
+\textbf{Preliminary Work Notice.} This unrefereed preliminary draft is released strictly ``AS IS'' for academic discussion. All intellectual property and credit for external schemes remain exclusively with their original authors.
 
-\IEEEtriggeratref{7}
+\IEEEtriggeratref{2}
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
 
